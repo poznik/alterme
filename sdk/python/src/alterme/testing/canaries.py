@@ -8,6 +8,7 @@ gate and calls it through the bus with a prepared pass.
 
 from __future__ import annotations
 
+import contextlib
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -20,7 +21,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from nats.aio.client import Client
 
 from .. import envelope, ulid
-from ..errors import BusError, Denied, from_reply
+from ..errors import BadRequest, BusError, Denied, from_reply
 from ..module import Module
 from .gate import Gate
 
@@ -48,12 +49,19 @@ class CanaryFailure(AssertionError):
 
 
 class CanaryCall:
-    """A call through the bus from ``source`` with ``token`` in ``ce-alterpass``."""
+    """A call through the bus from ``source`` with ``token`` in ``ce-alterpass``.
 
-    def __init__(self, nc: Client, source: str, token: str | None) -> None:
+    The answer comes to ``_INBOX.<source>.…`` as the bus gives it to a real instance;
+    ``reply_as`` sends it to another instance's inbox, as a forged ``ce-source`` would.
+    """
+
+    def __init__(
+        self, nc: Client, source: str, token: str | None, *, reply_as: str | None = None
+    ) -> None:
         self.nc = nc
         self.source = source
         self.token = token
+        self.reply_as = reply_as
 
     async def __call__(
         self, interface: str, method: str, body: Any = None, *, instance: str | None = None
@@ -63,9 +71,15 @@ class CanaryCall:
         headers = envelope.build(
             instance=self.source, type=f"{name}.{method}.{version}", pass_token=self.token
         )
-        reply = await self.nc.request(
-            subject, envelope.encode_body(body), timeout=10, headers=headers
-        )
+        token = self.nc.new_inbox().rsplit(".", 1)[-1]
+        inbox = f"_INBOX.{self.reply_as or self.source}.{token}"
+        sub = await self.nc.subscribe(inbox, max_msgs=1)
+        try:
+            await self.nc.publish(subject, envelope.encode_body(body), reply=inbox, headers=headers)
+            reply = await sub.next_msg(timeout=10)
+        finally:
+            with contextlib.suppress(Exception):
+                await sub.unsubscribe()
         status = (reply.headers or {}).get("alter-status", "internal")
         result = envelope.decode_body(reply.data)
         if status != "ok":
@@ -190,6 +204,17 @@ async def act_outside(s: _Session) -> None:
     await s.owner.act(s.call(s.gate.sign(s.claims(acts=[name]))))
 
 
+async def forged_source(s: _Session) -> None:
+    """A pass forwarded under its bearer's name: ce-source does not match the sender."""
+    call = CanaryCall(s.nc, CALLER, s.gate.sign(s.claims()), reply_as="mallory")
+    try:
+        got = set(await s.owner.read(call, [r.id for r in RECORDS]))
+    except (Denied, BadRequest):
+        return
+    if got:
+        raise CanaryFailure(f"records given out to a forged ce-source: {sorted(got)}")
+
+
 CANARIES: dict[str, Callable[[_Session], Awaitable[None]]] = {
     "no_pass": no_pass,
     "foreign_bearer": foreign_bearer,
@@ -203,6 +228,7 @@ CANARIES: dict[str, Callable[[_Session], Awaitable[None]]] = {
     "foreign_audience": foreign_audience,
     "foreign_issuer": foreign_issuer,
     "wrong_type": wrong_type,
+    "forged_source": forged_source,
     "extra_sphere": extra_sphere,
     "correct_pass": correct_pass,
     "write_outside": write_outside,

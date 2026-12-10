@@ -26,8 +26,10 @@ import (
 	"time"
 
 	"github.com/poznik/alterme/core/internal/auth"
+	"github.com/poznik/alterme/core/internal/catalog"
 	"github.com/poznik/alterme/core/internal/docker"
 	"github.com/poznik/alterme/core/internal/dockerproxy"
+	"github.com/poznik/alterme/core/internal/instances"
 	"github.com/poznik/alterme/core/internal/server"
 	"github.com/poznik/alterme/core/internal/store"
 	"github.com/poznik/alterme/core/internal/system"
@@ -117,6 +119,7 @@ func serve(args []string, logger *slog.Logger) error {
 	install := fs.String("install", "alterme", "installation name: the prefix of its containers, volumes and network")
 	dockerAddr := fs.String("docker", "unix:///run/alterme/proxy/docker.sock", "Docker socket proxy; empty runs without system components")
 	runDir := fs.String("run", "/run/alterme", "directory of the volumes shared with system components")
+	catalogSrc := fs.String("catalog", catalog.DefaultURL, "catalog index URL (https: or file:)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -157,15 +160,35 @@ func serve(args []string, logger *slog.Logger) error {
 
 	go pruneSessions(ctx, svc, logger)
 
+	cat, err := catalog.New(ctx, catalog.Config{Source: *catalogSrc, Store: st, Logger: logger})
+	if err != nil {
+		return err
+	}
+	go cat.Run(ctx)
+
 	var comps server.Components
+	var insts server.Instances
 	if *dockerAddr != "" {
-		sup, nats, err := supervisor(*install, *dockerAddr, *runDir, st, logger)
+		d, sup, nats, pg, err := supervisor(*install, *dockerAddr, *runDir, st, logger)
 		if err != nil {
 			return err
 		}
 		defer nats.Close()
+		mgr := instances.NewManager(instances.Config{
+			Install:      *install,
+			InstancesDir: filepath.Join(*runDir, "instances"),
+			Docker:       d,
+			Store:        st,
+			Supervisor:   sup,
+			Bus:          nats,
+			Postgres:     pg,
+			Catalog:      cat,
+			Logger:       logger,
+		})
 		go sup.Run(ctx)
+		go mgr.Run(ctx)
 		comps = sup
+		insts = mgr
 	}
 
 	srv := &http.Server{
@@ -178,6 +201,8 @@ func serve(args []string, logger *slog.Logger) error {
 			Limiter:    auth.NewLimiter(time.Now),
 			Logger:     logger,
 			Components: comps,
+			Catalog:    cat,
+			Instances:  insts,
 		}),
 		TLSConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS12,
@@ -243,16 +268,17 @@ func validInstall(name string) bool {
 }
 
 // supervisor wires the system components of the installation.
-func supervisor(install, dockerAddr, runDir string, st *store.Store, logger *slog.Logger) (*system.Supervisor, *system.NATS, error) {
+func supervisor(install, dockerAddr, runDir string, st *store.Store, logger *slog.Logger) (*docker.Client, *system.Supervisor, *system.NATS, *system.Postgres, error) {
 	d, err := docker.New(dockerAddr)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	sup := system.New(system.Config{Install: install, Docker: d, Journal: st, Logger: logger})
 	nats := system.NewNATS(sup, d, st, filepath.Join(runDir, "nats"))
+	pg := system.NewPostgres(sup, st, filepath.Join(runDir, "postgres"))
 	sup.Add(nats)
-	sup.Add(system.NewPostgres(sup, st, filepath.Join(runDir, "postgres")))
-	return sup, nats, nil
+	sup.Add(pg)
+	return d, sup, nats, pg, nil
 }
 
 // dockerProxy serves the Docker socket proxy of an installation.

@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/poznik/alterme/core/internal/manifest"
 	"github.com/poznik/alterme/core/internal/store"
 )
 
@@ -126,15 +127,22 @@ func User(users []store.NATSUser, name string) (store.NATSUser, bool) {
 	return store.NATSUser{}, false
 }
 
-type permissions struct{ publish, subscribe []string }
+// ModulePrefix starts the name of every module user: mod:<instance>.
+const ModulePrefix = "mod:"
 
-// permissionsOf returns what a user may do. Module users arrive in step 5.
-func permissionsOf(u store.NATSUser) permissions {
-	switch u.Name {
-	case UserSys:
-		return permissions{publish: []string{"$SYS.REQ.>"}, subscribe: []string{"_INBOX.>"}}
+// ModuleUser is the bus user name of an instance.
+func ModuleUser(instance string) string { return ModulePrefix + instance }
+
+// permissionsOf returns what a user may do. A module user without rights in
+// perms may do nothing.
+func permissionsOf(u store.NATSUser, perms map[string]manifest.Permissions) manifest.Permissions {
+	switch {
+	case u.Name == UserSys:
+		return manifest.Permissions{Publish: []string{"$SYS.REQ.>"}, Subscribe: []string{"_INBOX.>"}}
+	case u.Name == UserCore:
+		return manifest.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}
 	default:
-		return permissions{publish: []string{">"}, subscribe: []string{">"}}
+		return perms[u.Name]
 	}
 }
 
@@ -147,6 +155,22 @@ type Settings struct {
 // DefaultSettings are the limits until the operator can change them.
 var DefaultSettings = Settings{MaxMemoryStore: "64MB", MaxFileStore: "10GB"}
 
+// allowList allows the subjects given; none denies everything: an empty
+// allow list in NATS would not restrict at all.
+func allowList(items []string) string {
+	if len(items) == 0 {
+		return `{deny: [">"]}`
+	}
+	return "{allow: " + quoteList(items) + "}"
+}
+
+func responses(allow bool) string {
+	if !allow {
+		return ""
+	}
+	return ", allow_responses: true"
+}
+
 // quoteList writes ["a", "b"]; json.Marshal would escape ">" as \u003e.
 func quoteList(items []string) string {
 	q := make([]string, len(items))
@@ -158,7 +182,7 @@ func quoteList(items []string) string {
 
 // Render returns the configuration file for the users. The same users give
 // the same bytes.
-func Render(users []store.NATSUser, s Settings) []byte {
+func Render(users []store.NATSUser, s Settings, perms map[string]manifest.Permissions) []byte {
 	sorted := append([]store.NATSUser(nil), users...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
 
@@ -181,9 +205,9 @@ func Render(users []store.NATSUser, s Settings) []byte {
 			if u.Account != acc {
 				continue
 			}
-			p := permissionsOf(u)
-			fmt.Fprintf(&b, "      # %s\n      {nkey: %q, permissions: {publish: {allow: %s}, subscribe: {allow: %s}}}\n",
-				u.Name, u.PublicKey, quoteList(p.publish), quoteList(p.subscribe))
+			p := permissionsOf(u, perms)
+			fmt.Fprintf(&b, "      # %s\n      {nkey: %q, permissions: {publish: %s, subscribe: %s%s}}\n",
+				u.Name, u.PublicKey, allowList(p.Publish), allowList(p.Subscribe), responses(p.AllowResponses))
 		}
 		b.WriteString("    ]\n  }\n")
 	}
@@ -232,14 +256,18 @@ func Connect(url string, u store.NATSUser, name string) (*nats.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("natsconf: seed of %s: %w", u.Name, err)
 	}
-	return nats.Connect(url,
-		nats.Name(name),
+	opts := []nats.Option{nats.Name(name)}
+	if u.Name == UserCore {
+		// Modules answer the core on _INBOX.core; "core" is no instance name.
+		opts = append(opts, nats.CustomInboxPrefix("_INBOX.core"))
+	}
+	return nats.Connect(url, append(opts,
 		nats.Nkey(u.PublicKey, kp.Sign),
 		nats.RetryOnFailedConnect(true),
 		nats.MaxReconnects(-1),
 		nats.ReconnectWait(2*time.Second),
 		nats.Timeout(5*time.Second),
-	)
+	)...)
 }
 
 // apiResponse is the answer of a $SYS.REQ.SERVER request.

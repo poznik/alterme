@@ -78,7 +78,7 @@ class Manifest:
     id: str
     access: str
     provides_events: frozenset[str] = frozenset()
-    provides_rpc: frozenset[str] = frozenset()
+    provides_rpc: frozenset[tuple[str, str]] = frozenset()  # (interface, method)
     uses_events: frozenset[str] = frozenset()
     uses_rpc: dict[str, frozenset[str]] = field(default_factory=dict)
 
@@ -90,7 +90,11 @@ class Manifest:
             id=str(data["id"]),
             access=str((data.get("data") or {}).get("access", "none")),
             provides_events=frozenset(provides.get("events") or []),
-            provides_rpc=frozenset(item["interface"] for item in provides.get("rpc") or []),
+            provides_rpc=frozenset(
+                (item["interface"], method)
+                for item in provides.get("rpc") or []
+                for method in item.get("methods") or []
+            ),
             uses_events=frozenset(uses.get("events") or []),
             uses_rpc={
                 item["interface"]: frozenset(item.get("methods") or [])
@@ -105,14 +109,18 @@ class Manifest:
             raise ValueError("manifest is not a mapping")
         return cls.from_dict(data)
 
-    def check(self, rpc_interfaces: set[str], event_types: set[str]) -> None:
-        """Handlers and manifest must match both ways: otherwise NATS would quietly refuse."""
+    def check(self, rpc_methods: set[tuple[str, str]], event_types: set[str]) -> None:
+        """Handlers and manifest must match both ways: otherwise NATS would quietly refuse.
+
+        ``rpc_methods`` holds (interface, method) pairs of the ``@rpc`` handlers.
+        """
         found = []
         found += [
-            f"@rpc {i} is not in provides.rpc" for i in sorted(rpc_interfaces - self.provides_rpc)
+            f"@rpc {i} {m} is not in provides.rpc"
+            for i, m in sorted(rpc_methods - self.provides_rpc)
         ]
         found += [
-            f"provides.rpc {i} has no @rpc" for i in sorted(self.provides_rpc - rpc_interfaces)
+            f"provides.rpc {i} {m} has no @rpc" for i, m in sorted(self.provides_rpc - rpc_methods)
         ]
         found += [
             f"@event {t} is not in uses.events" for t in sorted(event_types - self.uses_events)

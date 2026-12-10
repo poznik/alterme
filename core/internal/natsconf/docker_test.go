@@ -59,7 +59,7 @@ func TestReloadRotatesUser(t *testing.T) {
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := natsconf.Write(dir, natsconf.Render(users, natsconf.DefaultSettings)); err != nil {
+	if _, err := natsconf.Write(dir, natsconf.Render(users, natsconf.DefaultSettings, nil)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -127,7 +127,7 @@ func TestReloadRotatesUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	users, _ = st.NATSUsers(ctx)
-	changed, err := natsconf.Write(dir, natsconf.Render(users, natsconf.DefaultSettings))
+	changed, err := natsconf.Write(dir, natsconf.Render(users, natsconf.DefaultSettings, nil))
 	if err != nil || !changed {
 		t.Fatalf("write: %v %v", changed, err)
 	}

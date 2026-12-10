@@ -4,9 +4,11 @@
 package docker
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,8 +26,8 @@ import (
 	"github.com/moby/moby/api/types/volume"
 )
 
-// APIVersion is the Engine API version the core speaks: Docker 25 and newer.
-const APIVersion = "1.44"
+// APIVersion is the Engine API version the core speaks: Docker 26 and newer: volume subpaths.
+const APIVersion = "1.45"
 
 // ErrNotFound means Docker answered 404.
 var ErrNotFound = errors.New("docker: not found")
@@ -300,8 +302,78 @@ func (c *Client) Events(ctx context.Context, labels map[string]string, fn func(e
 	}
 }
 
-// VolumeRemove removes a volume. The proxy refuses it until step 5; tests use
-// it on the Docker socket itself.
+// VolumeRemove removes a volume.
 func (c *Client) VolumeRemove(ctx context.Context, name string) error {
 	return c.call(ctx, http.MethodDelete, "/volumes/"+url.PathEscape(name), nil, nil, nil)
+}
+
+// ImageUser returns the user an image runs as, from its configuration.
+func (c *Client) ImageUser(ctx context.Context, ref string) (string, error) {
+	var out struct {
+		Config struct{ User string }
+	}
+	err := c.call(ctx, http.MethodGet, "/images/"+ref+"/json", nil, nil, &out)
+	return out.Config.User, err
+}
+
+// ContainerRestart restarts a container, killing it after timeout.
+func (c *Client) ContainerRestart(ctx context.Context, name string, timeout time.Duration) error {
+	q := url.Values{"t": {strconv.Itoa(int(timeout.Seconds()))}}
+	return c.call(ctx, http.MethodPost, "/containers/"+url.PathEscape(name)+"/restart", q, nil, nil)
+}
+
+// maxFile is the largest file ContainerFile reads.
+const maxFile = 1 << 20
+
+// ContainerFile reads one regular file out of a container.
+func (c *Client) ContainerFile(ctx context.Context, name, path string) ([]byte, error) {
+	resp, err := c.do(ctx, c.stream, http.MethodGet, "/containers/"+url.PathEscape(name)+"/archive",
+		url.Values{"path": {path}}, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	tr := tar.NewReader(resp.Body)
+	h, err := tr.Next()
+	if err != nil {
+		return nil, fmt.Errorf("docker: archive %s: %w", path, err)
+	}
+	if h.Typeflag != tar.TypeReg {
+		return nil, fmt.Errorf("docker: archive %s: not a regular file", path)
+	}
+	b, err := io.ReadAll(io.LimitReader(tr, maxFile+1))
+	if err != nil {
+		return nil, fmt.Errorf("docker: archive %s: %w", path, err)
+	}
+	if len(b) > maxFile {
+		return nil, fmt.Errorf("docker: archive %s: larger than %d bytes", path, maxFile)
+	}
+	return b, nil
+}
+
+// ContainerLogs returns the last lines of stdout and stderr of a container
+// started without a terminal.
+func (c *Client) ContainerLogs(ctx context.Context, name string, tail int) ([]byte, error) {
+	q := url.Values{"stdout": {"1"}, "stderr": {"1"}, "tail": {strconv.Itoa(tail)}}
+	resp, err := c.do(ctx, c.stream, http.MethodGet, "/containers/"+url.PathEscape(name)+"/logs", q, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	// Frames: a byte of stream, three zero bytes, a big-endian length, the data.
+	var out bytes.Buffer
+	rd := bufio.NewReader(io.LimitReader(resp.Body, 8<<20))
+	head := make([]byte, 8)
+	for {
+		if _, err := io.ReadFull(rd, head); err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return out.Bytes(), nil
+			}
+			return nil, fmt.Errorf("docker: logs %s: %w", name, err)
+		}
+		n := int64(binary.BigEndian.Uint32(head[4:]))
+		if _, err := io.CopyN(&out, rd, n); err != nil {
+			return out.Bytes(), nil
+		}
+	}
 }

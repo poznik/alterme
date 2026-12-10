@@ -1,0 +1,239 @@
+package manifest
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const digest = "@sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+
+func TestSchemaCopiesMatchContracts(t *testing.T) {
+	for copyName, orig := range map[string]string{
+		"manifest.schema.json": "../../../contracts/manifest/v1/manifest.schema.json",
+		"index.schema.json":    "../../../contracts/catalog/v1/index.schema.json",
+	} {
+		a, err := schemaFiles.ReadFile("schemas/" + copyName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.FromSlash(orig))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(a, b) {
+			t.Errorf("schemas/%s differs from %s: copy it again", copyName, orig)
+		}
+	}
+}
+
+func TestContractExamples(t *testing.T) {
+	root := "../../../contracts/manifest/v1/examples/manifest/"
+	for _, kind := range []string{"valid", "invalid"} {
+		files, _ := filepath.Glob(root + kind + "/*.yaml")
+		if len(files) == 0 {
+			t.Fatalf("no %s examples", kind)
+		}
+		for _, f := range files {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = ParseYAML(b)
+			if (err == nil) != (kind == "valid") {
+				t.Errorf("%s: err %v", filepath.Base(f), err)
+			}
+		}
+	}
+}
+
+func demoYAML(extra string) []byte {
+	return []byte(`manifest: 1
+id: demo
+version: 1.0.0
+name: Демо
+summary: Проба.
+kind: other
+license: Apache-2.0
+image: ghcr.io/example/alterme-demo
+instances: many
+data: {access: none}
+resources: {memory: 128M, cpu: 0.5}
+` + extra)
+}
+
+func TestSameAsImage(t *testing.T) {
+	inImage, err := ParseYAML(demoYAML(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := Parse([]byte(`{"manifest": 1, "id": "demo", "version": "1.0.0", "name": "Демо",
+		"summary": "Проба.", "kind": "other", "license": "Apache-2.0",
+		"image": "ghcr.io/example/alterme-demo` + digest + `", "instances": "many",
+		"data": {"access": "none"}, "resources": {"memory": "128M", "cpu": 0.5}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SameAsImage(catalog, inImage); err != nil {
+		t.Fatalf("same manifest: %v", err)
+	}
+	other, _ := ParseYAML(demoYAML("network: {internet: [example.com]}\n"))
+	if err := SameAsImage(catalog, other); err == nil || !strings.Contains(err.Error(), "network") {
+		t.Fatalf("extra right: %v", err)
+	}
+	renamed, _ := ParseYAML(bytes.Replace(demoYAML(""), []byte("alterme-demo"), []byte("alterme-evil"), 1))
+	if err := SameAsImage(catalog, renamed); err == nil {
+		t.Fatal("another repository passed")
+	}
+}
+
+func TestParseIndex(t *testing.T) {
+	entry := `{"manifest": 1, "id": "demo", "version": "1.0.0", "name": "Демо", "summary": "Проба.",
+		"kind": "other", "license": "Apache-2.0", "image": "ghcr.io/example/alterme-demo` + digest + `",
+		"instances": "one", "data": {"access": "none"}}`
+	idx, err := ParseIndex([]byte(`{"catalog": 1, "modules": [` + entry + `]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := idx.Find("demo", "1.0.0"); !ok {
+		t.Fatal("demo not found")
+	}
+	for name, body := range map[string]string{
+		"twice":     `{"catalog": 1, "modules": [` + entry + `,` + entry + `]}`,
+		"no digest": `{"catalog": 1, "modules": [` + strings.Replace(entry, digest, "", 1) + `]}`,
+		"bad entry": `{"catalog": 1, "modules": [` + strings.Replace(entry, `"one"`, `"three"`, 1) + `]}`,
+		"version":   `{"catalog": 2, "modules": []}`,
+	} {
+		if _, err := ParseIndex([]byte(body)); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err %v", name, err)
+		}
+	}
+}
+
+func mustYAML(t *testing.T, id, extra string) *Manifest {
+	t.Helper()
+	m, err := ParseYAML(bytes.Replace(demoYAML(extra), []byte("id: demo"), []byte("id: "+id), 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestRights(t *testing.T) {
+	raw := Instance{"raw", mustYAML(t, "raw", `provides:
+  rpc: [{interface: raw.v1, methods: [sources.check, records.get]}]
+uses:
+  events: [raw.record.v1]
+`)}
+	tg := Instance{"tg", mustYAML(t, "tg", `provides:
+  events: [raw.record.v1]
+uses:
+  rpc: [{interface: raw.v1, methods: [sources.check]}]
+`)}
+	lonely := Instance{"lonely", mustYAML(t, "lonely", "")}
+	all := []Instance{raw, tg, lonely}
+
+	got := Rights(tg, all)
+	for _, want := range []string{
+		"evt.raw.record.v1.tg", "rpc.raw.v1.sources.check", "rpc.raw.v1.sources.check.raw",
+		"sys.tg.>", "evt.sys.dead-letter.v1.tg", "$O.in-raw.>", "$JS.API.STREAM.INFO.OBJ_in-raw",
+		"$JS.API.STREAM.MSG.GET.OBJ_in-tg",
+	} {
+		if !slices.Contains(got.Publish, want) {
+			t.Errorf("tg cannot publish %s", want)
+		}
+	}
+	for _, never := range []string{
+		"rpc.raw.v1.records.get", "rpc.raw.v1.records.get.raw", "evt.raw.record.v1.raw",
+		"sys.raw.>", "$O.in-lonely.>", "$JS.API.STREAM.MSG.GET.OBJ_in-raw", ">",
+	} {
+		if slices.Contains(got.Publish, never) {
+			t.Errorf("tg can publish %s", never)
+		}
+	}
+	if !slices.Equal(got.Subscribe, []string{"_INBOX.tg.>", "sys.tg.>"}) {
+		t.Errorf("tg subscribe: %v", got.Subscribe)
+	}
+
+	got = Rights(raw, all)
+	for _, want := range []string{
+		"rpc.raw.v1.sources.check raw.v1", "rpc.raw.v1.sources.check.raw",
+		"rpc.raw.v1.records.get raw.v1", "rpc.raw.v1.records.get.raw",
+	} {
+		if !slices.Contains(got.Subscribe, want) {
+			t.Errorf("raw cannot subscribe %s", want)
+		}
+	}
+	for _, want := range []string{
+		"$JS.API.CONSUMER.MSG.NEXT.RAW_RECORD_V1.raw--raw-record-v1", "$JS.ACK.RAW_RECORD_V1.raw--raw-record-v1.>",
+		"$O.in-tg.>",
+	} {
+		if !slices.Contains(got.Publish, want) {
+			t.Errorf("raw cannot publish %s", want)
+		}
+	}
+	for _, p := range append(got.Publish, got.Subscribe...) {
+		if strings.Contains(p, "*") || (strings.HasSuffix(p, ">") && !strings.HasSuffix(p, ".>")) {
+			t.Errorf("wildcard right %q", p)
+		}
+	}
+
+	if l := Links(lonely, all); len(l) != 0 {
+		t.Errorf("lonely links: %v", l)
+	}
+	if l := Links(raw, all); !slices.Equal(l, []string{"tg"}) {
+		t.Errorf("raw links: %v", l)
+	}
+}
+
+func TestAllMethodsOfProviders(t *testing.T) {
+	raw := Instance{"raw", mustYAML(t, "raw", "provides:\n  rpc: [{interface: raw.v1, methods: [a, b]}]\n")}
+	user := Instance{"user", mustYAML(t, "user", "uses:\n  rpc: [{interface: raw.v1}]\n")}
+	got := Rights(user, []Instance{raw, user})
+	for _, want := range []string{"rpc.raw.v1.a", "rpc.raw.v1.a.raw", "rpc.raw.v1.b.raw"} {
+		if !slices.Contains(got.Publish, want) {
+			t.Errorf("user cannot publish %s", want)
+		}
+	}
+}
+
+func TestConsent(t *testing.T) {
+	m := mustYAML(t, "demo", "network: {internet: [example.com]}\nstorage: {database: true}\n")
+	lines := Consent(m)
+	text := ""
+	for _, l := range lines {
+		text += l.Text + "\n"
+	}
+	for _, want := range []string{"интернет; заявлено: example.com", "Адреса пока не ограничиваются", "база данных"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("consent lacks %q:\n%s", want, text)
+		}
+	}
+	if RightsHash(lines) != RightsHash(Consent(m)) {
+		t.Fatal("hash not stable")
+	}
+	if RightsHash(lines) == RightsHash(Consent(mustYAML(t, "demo", ""))) {
+		t.Fatal("hash ignores the internet")
+	}
+}
+
+func TestInstanceNames(t *testing.T) {
+	for name, ok := range map[string]bool{
+		"demo": true, "demo-2": true, "a": true, "core": false, "sys": false, "Demo": false,
+		"demo--x": false, "-demo": false, "2demo": false, "a234567890123456789012345": false,
+	} {
+		if err := ValidInstanceName(name); (err == nil) != ok {
+			t.Errorf("%q: err %v", name, err)
+		}
+	}
+}
+
+func TestNames(t *testing.T) {
+	if StreamName("raw.record.v1") != "RAW_RECORD_V1" || ConsumerName("summary", "raw.stored.v1") != "summary--raw-stored-v1" {
+		t.Fatal("names differ from the bus contract")
+	}
+}

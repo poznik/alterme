@@ -8,7 +8,10 @@ from alterme.instance import Manifest
 MANIFEST = {
     "manifest": 1,
     "id": "notes",
-    "provides": {"events": ["notes.changed.v1"], "rpc": [{"interface": "notes.v1"}]},
+    "provides": {
+        "events": ["notes.changed.v1"],
+        "rpc": [{"interface": "notes.v1", "methods": ["records.get"]}],
+    },
     "uses": {
         "rpc": [{"interface": "raw.v1", "methods": ["records.get"]}],
         "events": ["raw.stored.v1"],
@@ -17,17 +20,29 @@ MANIFEST = {
 }
 
 
+NOTES = ("notes.v1", "records.get")
+
+
 def test_handlers_match():
-    Manifest.from_dict(MANIFEST).check({"notes.v1"}, {"raw.stored.v1"})
+    Manifest.from_dict(MANIFEST).check({NOTES}, {"raw.stored.v1"})
 
 
 @pytest.mark.parametrize(
     ("rpc", "events", "problem"),
     [
-        ({"notes.v1", "other.v1"}, {"raw.stored.v1"}, "@rpc other.v1 is not in provides.rpc"),
-        (set(), {"raw.stored.v1"}, "provides.rpc notes.v1 has no @rpc"),
-        ({"notes.v1"}, set(), "uses.events raw.stored.v1 has no @event"),
-        ({"notes.v1"}, {"raw.stored.v1", "x.y.v1"}, "@event x.y.v1 is not in uses.events"),
+        (
+            {NOTES, ("other.v1", "x")},
+            {"raw.stored.v1"},
+            "@rpc other.v1 x is not in provides.rpc",
+        ),
+        (
+            {NOTES, ("notes.v1", "records.put")},
+            {"raw.stored.v1"},
+            "@rpc notes.v1 records.put is not in provides.rpc",
+        ),
+        (set(), {"raw.stored.v1"}, "provides.rpc notes.v1 records.get has no @rpc"),
+        ({NOTES}, set(), "uses.events raw.stored.v1 has no @event"),
+        ({NOTES}, {"raw.stored.v1", "x.y.v1"}, "@event x.y.v1 is not in uses.events"),
     ],
 )
 def test_mismatch(rpc, events, problem):

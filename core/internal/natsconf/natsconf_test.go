@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/poznik/alterme/core/internal/manifest"
 	"github.com/poznik/alterme/core/internal/store"
 )
 
@@ -76,6 +77,10 @@ accounts {
     users: [
       # core
       {nkey: "UACORE", permissions: {publish: {allow: [">"]}, subscribe: {allow: [">"]}}}
+      # mod:demo
+      {nkey: "UADEMO", permissions: {publish: {allow: ["sys.demo.>"]}, subscribe: {allow: ["_INBOX.demo.>", "rpc.demo.v1.ping demo.v1"]}, allow_responses: true}}
+      # mod:gone
+      {nkey: "UAGONE", permissions: {publish: {deny: [">"]}, subscribe: {deny: [">"]}}}
     ]
   }
 }
@@ -86,8 +91,15 @@ func TestRenderGolden(t *testing.T) {
 	users := []store.NATSUser{
 		{Name: UserSys, Account: AccountSys, PublicKey: "UBSYS", Seed: []byte("SUSECRETSYS")},
 		{Name: UserCore, Account: AccountApp, PublicKey: "UACORE", Seed: []byte("SUSECRETCORE")},
+		{Name: ModuleUser("demo"), Account: AccountApp, PublicKey: "UADEMO", Seed: []byte("SUSECRETDEMO")},
+		{Name: ModuleUser("gone"), Account: AccountApp, PublicKey: "UAGONE", Seed: []byte("SUSECRETGONE")},
 	}
-	got := string(Render(users, DefaultSettings))
+	perms := map[string]manifest.Permissions{ModuleUser("demo"): {
+		Publish:        []string{"sys.demo.>"},
+		Subscribe:      []string{"_INBOX.demo.>", "rpc.demo.v1.ping demo.v1"},
+		AllowResponses: true,
+	}}
+	got := string(Render(users, DefaultSettings, perms))
 	if got != golden {
 		t.Fatalf("rendered:\n%s", got)
 	}

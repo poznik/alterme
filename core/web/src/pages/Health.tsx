@@ -49,11 +49,27 @@ const kindLabels: Record<string, string> = {
   reload_failed: "настройки не перечитаны",
   unavailable: "нет связи",
   available: "связь восстановлена",
+  installed: "установлен",
+  install_failed: "установка не удалась",
+  removed: "удалён",
+  silent: "нет пульса",
+  config_applied: "применены настройки",
 };
 
-const badKinds = new Set(["missing", "exited", "oom", "failing", "unhealthy", "reload_failed", "unavailable"]);
+const badKinds = new Set([
+  "missing",
+  "exited",
+  "oom",
+  "failing",
+  "unhealthy",
+  "reload_failed",
+  "unavailable",
+  "install_failed",
+  "silent",
+]);
 
 function componentName(name: string): string {
+  if (name.startsWith("mod-")) return "модуль " + name.slice(4);
   return componentNames[name] ?? name;
 }
 

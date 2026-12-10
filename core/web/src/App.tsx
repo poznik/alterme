@@ -4,9 +4,11 @@ import { errorMessage, fetchSession, setUnauthorizedHandler, type Session } from
 import { Login } from "./auth/Login";
 import { Setup } from "./auth/Setup";
 import { Layout } from "./shell/Layout";
+import { Catalog, CatalogInstall } from "./pages/Catalog";
 import { Docs } from "./pages/Docs";
 import { Health } from "./pages/Health";
-import { Catalog, Modules, NotFound } from "./pages/Placeholders";
+import { ModuleDetail, Modules } from "./pages/Modules";
+import { NotFound } from "./pages/Placeholders";
 import { Settings } from "./pages/Settings";
 
 type State = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; session: Session };
@@ -61,7 +63,9 @@ export function App() {
         <Route path="/login" element={<Navigate to="/health" replace />} />
         <Route path="/health" element={<Health />} />
         <Route path="/modules" element={<Modules />} />
+        <Route path="/modules/:name" element={<ModuleDetail />} />
         <Route path="/catalog" element={<Catalog />} />
+        <Route path="/catalog/:id/:version" element={<CatalogInstall />} />
         <Route path="/settings" element={<Settings onSignedOut={refresh} />} />
         <Route path="/docs" element={<Docs />} />
         <Route path="*" element={<NotFound />} />

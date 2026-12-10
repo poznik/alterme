@@ -43,7 +43,7 @@ jobs:
             echo "core=$(match "$ci|^core/(cmd|internal)/|^core/go\.(mod|sum)$")"
             echo "web=$(match "$ci|^core/web/")"
             echo "sdk=$(match "$ci|^sdk/|^contracts/|^tools/test-nats\.sh$|^core/internal/system/images\.go$")"
-            echo "image=$(match "$ci|^core/|^tools/(smoke-core|dev-up|dev-down)\.sh$")"
+            echo "image=$(match "$ci|^core/|^sdk/python/src/|^tools/(smoke-core|acceptance|dev-up|dev-down)\.sh$|^tools/catalog\.py$|^tools/acceptance/")"
           } | tee -a "$GITHUB_OUTPUT"
 
   core:
@@ -116,9 +116,9 @@ jobs:
         run: docker logs alterme-test-nats || true
 
   image:
-    needs: [changes, core, web]
+    needs: [changes, core, web, sdk]
     # Runs when the image inputs changed and nothing it needs failed; a skipped
-    # core or web job (unchanged) does not stop it.
+    # core, web or sdk job (unchanged) does not stop it.
     if: >-
       !cancelled() && needs.changes.outputs.image == 'true'
       && !contains(needs.*.result, 'failure')
@@ -128,6 +128,7 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
       - uses: docker/setup-buildx-action@v3
       # Pull requests: one amd64 build, loaded locally, and the smoke test on it.
       - name: build for amd64
@@ -142,6 +143,8 @@ jobs:
           cache-to: type=gha,mode=max
       - name: smoke test (amd64)
         run: tools/smoke-core.sh alterme-core:smoke --no-build
+      - name: acceptance test (amd64)
+        run: tools/acceptance.sh alterme-core:smoke --no-build
       # Pushes to main: both architectures, published only after the smoke test.
       - name: log in to ghcr.io
         if: github.event_name == 'push'

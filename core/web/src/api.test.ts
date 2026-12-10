@@ -3,9 +3,12 @@ import {
   ApiError,
   errorMessage,
   fetchSession,
+  parseCatalogSnapshot,
+  parseCatalogVersion,
   parseComponentEvent,
   parseComponentStatus,
   parseCoreInfo,
+  parseInstanceDetail,
   parseSession,
   request,
   setUnauthorizedHandler,
@@ -117,5 +120,70 @@ describe("components", () => {
     expect(parseComponentEvent({ ...base, exit_code: 137 })).toEqual({ ...base, exitCode: 137 });
     expect(parseComponentEvent(base)).toEqual(base);
     expect(parseComponentEvent({ ...base, id: "1" })).toBeNull();
+  });
+});
+
+describe("catalog and instances", () => {
+  it("captures field errors from ApiError", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        reply(400, {
+          error: "invalid_config",
+          message: "bad cfg",
+          fields: [{ path: "/port", message: "minimum 1" }],
+        }),
+      ),
+    );
+    const err = await request("POST", "/api/instances", {}).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).fields).toEqual([{ path: "/port", message: "minimum 1" }]);
+  });
+
+  it("parses catalog snapshot, version and instance detail", () => {
+    expect(
+      parseCatalogSnapshot({
+        source: "file:///index.json",
+        fetched_at: "2026-12-10T12:00:00Z",
+        modules: [{ id: "demo", name: "Demo", summary: "Test", kind: "other", versions: ["1.0.0"] }],
+      }),
+    ).toEqual({
+      source: "file:///index.json",
+      fetchedAt: "2026-12-10T12:00:00Z",
+      modules: [{ id: "demo", name: "Demo", summary: "Test", kind: "other", versions: ["1.0.0"] }],
+    });
+
+    expect(
+      parseCatalogVersion({
+        manifest: { id: "demo" },
+        rights: [{ kind: "data", text: "none" }],
+        rights_sha256: "abc",
+        secrets: [{ key: "tok", title: "Токен" }],
+        default_name: "demo",
+      }),
+    ).toEqual({
+      manifest: { id: "demo" },
+      rights: [{ kind: "data", text: "none" }],
+      rightsSha256: "abc",
+      configSchema: undefined,
+      secrets: [{ key: "tok", title: "Токен" }],
+      defaultName: "demo",
+    });
+
+    expect(
+      parseInstanceDetail({
+        name: "demo",
+        module: "demo",
+        version: "1.0.0",
+        phase: "ready",
+        desired: "running",
+        state: "running",
+        status: "ok",
+        checks: [{ name: "db", status: "ok" }],
+        config: { a: 1 },
+        secrets: [{ key: "tok", title: "Токен", set: true }],
+        rights: [{ kind: "data", text: "none" }],
+      }),
+    ).toMatchObject({ name: "demo", status: "ok", checks: [{ name: "db", status: "ok" }] });
   });
 });
