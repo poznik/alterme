@@ -95,6 +95,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>10.12</td><td>Выдача и канал (<a href="contracts/delivery.md">delivery.md</a>): сценарий адресует участников и сферу с громкостью и окном, место выбирает выдача по правилам оператора (тихие часы, лимиты, бюджет ленты, склейка, живые сообщения); содержимое без привязки к каналу; ответ в разговоре — помощником напрямую; канал сверяет сферы с местом перед отправкой; входящее — вызовом помощника, пропуск берёт помощник; кнопки feedback / callback / plan / url.</td></tr>
 <tr><td>10.12</td><td>Ядро и стек (<a href="core.md">core.md</a>): ядро на Go со своим SQLite и вебом на TypeScript + React; модули первой волны и первый SDK на Python; установка одной командой, Docker установщик не ставит; владелец — по одноразовому коду из консоли; доступ по локальной сети, по домену с Let's Encrypt или за своим прокси; один репозиторий для ядра, SDK, модулей первой волны и каталога.</td></tr>
 <tr><td>10.12</td><td>Переезд (<a href="migration.md">migration.md</a>): secondme работает до паритета; разовый импортёр в закрытом репозитории secondme через публичные контракты, по копии баз со сверкой; внешние id как у новых сборщиков, стык с живым сбором с перекрытием; правки человека переносятся как правки человека; секреты и сессии — новыми входами; теневая неделя, переключение по одной функции с откатом; архив secondme через 30 дней.</td></tr>
+<tr><td>10.12</td><td>План этапа 0 (<a href="plan-stage0.md">plan-stage0.md</a>): девять шагов от каркаса до приёмки на чистой машине; подпись образов cosign с ключом проекта; приёмка в CI с шага 5; один PR на шаг. Код — после отдельного «go».</td></tr>
 </table></div>
 
 <h2>Структура</h2>
@@ -159,6 +160,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>20 <span class="tag ok">решён</span></td><td><b>Выдача и канал</b> — <a href="contracts/delivery.md">contracts/delivery.md</a>.</td></tr>
 <tr><td>21 <span class="tag ok">решён</span></td><td><b>Ядро, стек и установка</b> — <a href="core.md">core.md</a>.</td></tr>
 <tr><td>22 <span class="tag ok">решён</span></td><td><b>Переезд из secondme</b> — <a href="migration.md">migration.md</a>.</td></tr>
+<tr><td>23 <span class="tag ok">решён</span></td><td><b>План этапа 0</b> — <a href="plan-stage0.md">plan-stage0.md</a>.</td></tr>
 <tr><td>7 <span class="tag ok">решён</span></td><td><b>СУБД.</b> Postgres, см. решения.</td></tr>
 </table></div>
 
@@ -168,6 +170,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>2 <span class="tag ok">готово</span></td><td><b>Контракты этапа 1</b> — в <code>docs/contracts/</code>: шина, манифест, пропуск, сырьё, знания, LLM, инструменты модели, выдача и канал.</td></tr>
 <tr><td>3 <span class="tag ok">готово</span></td><td><b>Ядро и стек</b> — <a href="core.md">core.md</a>. Язык ядра, SDK модулей, установщик, веб-интерфейс.</td></tr>
 <tr><td>4 <span class="tag ok">готово</span></td><td><b>Переезд из secondme</b> — <a href="migration.md">migration.md</a>. Данные lake и знаний, порядок переключения.</td></tr>
+<tr><td>5 <span class="tag open">идёт</span></td><td><b>Этап 0: платформа</b> — <a href="plan-stage0.md">plan-stage0.md</a>.</td></tr>
 </table></div>
 
 <h2>Из secondme</h2>
