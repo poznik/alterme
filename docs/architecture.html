@@ -98,6 +98,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>10.12</td><td>План этапа 0 (<a href="plan-stage0.md">plan-stage0.md</a>): 0а — восемь шагов от каркаса до обновлений и снимка установки, затем этап 1, затем 0б — подпись индекса каталога cosign с ключом проекта, автооткат, установщик и приёмка на чистой машине; приёмка в CI с шага 5; один PR на шаг. Код — после отдельного «go».</td></tr>
 <tr><td>10.12</td><td>Наборы модулей (<a href="contracts/manifest.md">manifest.md</a>): набор — рецепт установки, а не сущность времени выполнения; одно согласие на весь набор; мастер спрашивает только то, что нельзя угадать, остальное — умолчания, и после него система работает; модули дальше живут сами; официальные наборы проходят приёмку целиком. Появляется в этапе 1.</td></tr>
 <tr><td>10.12</td><td>Ревизия сложности, пункты 2–8: один ИИ-маршрутизатор вместо трёх оркестраторов; файлы — во входящий бакет получателя на сутки, долговременные — на томе владельца и по пропуску (закрыта дыра: статическое право читать чужой бакет); снимок всей установки одним зашифрованным архивом и восстановление на новом сервере; учётки NATS в файле настроек без режима оператора; подписан индекс каталога, а не каждый образ; в контрактах — «минимум этапа 1»; этап 0 делится на 0а и 0б. Оценка железа — в <a href="core.md">core.md</a>.</td></tr>
+<tr><td>10.12</td><td>Вход и оболочка ядра (<a href="core-login.md">core-login.md</a>): SQLite на <code>modernc.org/sqlite</code> со своими миграциями по <code>user_version</code>; пароли — argon2id; сессии — случайный токен в cookie <code>__Host-</code>, в базе его хеш, 14 дней простоя и не больше 90; одноразовый код — в журнале и командой <code>setup-code</code>, новый гасит прежний; пароль снимков — открытый ключ X25519 из argon2id, ядро не хранит ни пароля, ни закрытого ключа и шифрует снимки без человека; данные — <code>/data</code> на томе; самоподписанный сертификат на 825 дней с отпечатком в журнале, только HTTPS; веб на React Router со своим CSS; пауза после неудач по адресу клиента.</td></tr>
 </table></div>
 
 <h2>Структура</h2>
@@ -172,6 +173,14 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>29 <span class="tag ok">решён</span></td><td><b>Подпись индекса каталога</b> — <a href="plan-stage0.md">plan-stage0.md</a>. Пункт 6.</td></tr>
 <tr><td>30 <span class="tag ok">решён</span></td><td><b>Минимум этапа 1 в контрактах</b> — разделы в контрактах. Пункт 7.</td></tr>
 <tr><td>31 <span class="tag ok">решён</span></td><td><b>Этап 0а и 0б</b> — <a href="plan-stage0.md">plan-stage0.md</a>. Пункт 8.</td></tr>
+<tr><td>32 <span class="tag ok">решён</span></td><td><b>Драйвер SQLite и миграции.</b> <code>modernc.org/sqlite</code>, свои миграции по <code>user_version</code> — <a href="core-login.md">core-login.md</a>.</td></tr>
+<tr><td>33 <span class="tag ok">решён</span></td><td><b>Хеш пароля.</b> argon2id из <code>golang.org/x/crypto</code> — <a href="core-login.md">core-login.md</a>.</td></tr>
+<tr><td>34 <span class="tag ok">решён</span></td><td><b>Сессии и cookie.</b> токен в cookie, хеш в SQLite — <a href="core-login.md">core-login.md</a>.</td></tr>
+<tr><td>35 <span class="tag ok">решён</span></td><td><b>Одноразовый код.</b> журнал и команда <code>setup-code</code> — <a href="core-login.md">core-login.md</a>.</td></tr>
+<tr><td>36 <span class="tag ok">решён</span></td><td><b>Пароль снимков.</b> открытый ключ X25519 из пароля — <a href="core-login.md">core-login.md</a>.</td></tr>
+<tr><td>37 <span class="tag ok">решён</span></td><td><b>Данные и сертификат.</b> том <code>/data</code>, самоподписанный на 825 дней — <a href="core-login.md">core-login.md</a>.</td></tr>
+<tr><td>38 <span class="tag ok">решён</span></td><td><b>Оболочка веба.</b> React Router и свой CSS — <a href="core-login.md">core-login.md</a>.</td></tr>
+<tr><td>39 <span class="tag ok">решён</span></td><td><b>Защита от перебора.</b> пауза по адресу клиента — <a href="core-login.md">core-login.md</a>.</td></tr>
 <tr><td>7 <span class="tag ok">решён</span></td><td><b>СУБД.</b> Postgres, см. решения.</td></tr>
 </table></div>
 
@@ -182,7 +191,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>3 <span class="tag ok">готово</span></td><td><b>Ядро и стек</b> — <a href="core.md">core.md</a>. Язык ядра, SDK модулей, установщик, веб-интерфейс.</td></tr>
 <tr><td>4 <span class="tag ok">готово</span></td><td><b>Переезд из secondme</b> — <a href="migration.md">migration.md</a>. Данные lake и знаний, порядок переключения.</td></tr>
 <tr><td>5 <span class="tag ok">готово</span></td><td><b>Ревизия сложности и оценка железа</b> — развилки 24–31, <a href="core.md">core.md</a>.</td></tr>
-<tr><td>6 <span class="tag open">ждёт «go»</span></td><td><b>Этап 0а: платформа для своих</b> — <a href="plan-stage0.md">plan-stage0.md</a>.</td></tr>
+<tr><td>6 <span class="tag open">идёт</span></td><td><b>Этап 0а: платформа для своих</b> — <a href="plan-stage0.md">plan-stage0.md</a>. Шаг 1 готов; шаг 2 — вход и оболочка, <a href="core-login.md">core-login.md</a>.</td></tr>
 </table></div>
 
 <h2>Из secondme</h2>

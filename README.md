@@ -27,7 +27,20 @@
 | `contracts/` | JSON Schema контрактов с примерами | в тестах SDK |
 | `modules/` | модули первой волны | появятся с шага 7 |
 
-Образ ядра: `docker build core` — под amd64 и arm64 его собирает CI.
+Образ ядра: `docker build core` — под amd64 и arm64 его собирает CI. Проверка
+образа — `tools/smoke-core.sh <тег>`: собирает, запускает и регистрирует владельца.
+
+Запустить ядро у себя:
+
+```sh
+docker run -d --name alterme-core -p 8443:8443 -v alterme-core:/data ghcr.io/poznik/alterme-core:main
+docker logs alterme-core                              # адрес, отпечаток сертификата, одноразовый код
+docker exec alterme-core /alterme-core setup-code     # новый код, если старый потерян
+```
+
+Откройте `https://<адрес сервера>:8443`, сверьте отпечаток сертификата с журналом и
+зарегистрируйтесь кодом. Имена сервера для сертификата — флагом
+`--hostnames alterme.example.com,192.0.2.10` после имени образа.
 
 ## Лицензия
 
