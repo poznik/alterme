@@ -13,7 +13,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Which parts changed. Jobs skipped here count as passed for required checks,
+  # unlike workflows skipped by an `on.paths` filter, which would block merges.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      core: ${{ steps.diff.outputs.core }}
+      web: ${{ steps.diff.outputs.web }}
+      sdk: ${{ steps.diff.outputs.sdk }}
+      image: ${{ steps.diff.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ] \
+              || ! files=$(git diff --name-only "$BASE...$HEAD"); then
+            echo "No base to compare with: run everything."
+            files=.github/workflows/ci.yml
+          fi
+          printf '%s\n' "$files"
+          match() { printf '%s\n' "$files" | grep -qE "$1" && echo true || echo false; }
+          ci='^\.github/workflows/ci\.yml$'
+          {
+            echo "core=$(match "$ci|^core/(cmd|internal)/|^core/go\.(mod|sum)$")"
+            echo "web=$(match "$ci|^core/web/")"
+            echo "sdk=$(match "$ci|^sdk/|^contracts/")"
+            echo "image=$(match "$ci|^core/|^tools/smoke-core\.sh$")"
+          } | tee -a "$GITHUB_OUTPUT"
+
   core:
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -34,6 +69,8 @@ jobs:
         run: go test -race ./cmd/... ./internal/...
 
   web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -52,6 +89,8 @@ jobs:
       - run: npm run build
 
   sdk:
+    needs: changes
+    if: needs.changes.outputs.sdk == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -66,7 +105,12 @@ jobs:
         run: uv run pytest
 
   image:
-    needs: [core, web]
+    needs: [changes, core, web]
+    # Runs when the image inputs changed and nothing it needs failed; a skipped
+    # core or web job (unchanged) does not stop it.
+    if: >-
+      !cancelled() && needs.changes.outputs.image == 'true'
+      && !contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -95,3 +139,15 @@ jobs:
           cache-to: type=gha,mode=max
       - name: smoke test (amd64)
         run: tools/smoke-core.sh alterme-core:smoke
+
+  # The one check branch protection requires: green when every job passed or
+  # was skipped as unchanged.
+  ci-ok:
+    if: always()
+    needs: [changes, core, web, sdk, image]
+    runs-on: ubuntu-latest
+    steps:
+      - name: all jobs passed or skipped
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: test "$FAILED" = false
