@@ -23,7 +23,7 @@
 |---|---|---|
 | `core/` | ядро на Go | `go vet ./cmd/... ./internal/... && go test -race ./cmd/... ./internal/...` (в WSL или Linux) |
 | `core/web/` | веб ядра на TypeScript + React | `npm ci && npm run lint && npm test && npm run build` |
-| `sdk/python/` | SDK модулей и тесты схем | `uv sync && uv run ruff check && uv run pytest` |
+| `sdk/python/` | SDK модулей и тесты схем | `tools/test-nats.sh up`, затем `uv sync && uv run ruff check && uv run mypy && uv run pytest` |
 | `contracts/` | JSON Schema контрактов с примерами | в тестах SDK |
 | `modules/` | модули первой волны | появятся с шага 7 |
 

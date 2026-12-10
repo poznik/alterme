@@ -1,6 +1,6 @@
 # SDK на Python
 
-Статус: **решения 50–66 приняты 10.12.2026.** Шаг 4 [плана этапа 0](plan-stage0.md).
+Статус: **решения 50–66 приняты 10.12.2026; реализовано в шаге 4.** Шаг 4 [плана этапа 0](plan-stage0.md).
 Опирается на [шину](contracts/bus.md), [манифест](contracts/manifest.md) и
 [пропуск](contracts/pass.md). Сводка решений — в [architecture.html](architecture.html).
 
@@ -55,7 +55,7 @@ async def on_stored(evt: Event) -> None:
 
 @app.check("database")
 async def database() -> str:
-    return "ok"                               # ok | degraded | failing
+    return "ok"          # ok | degraded | failing, или (статус, сообщение)
 
 @app.on_config
 async def reconfigure(cfg: dict) -> None:
@@ -107,8 +107,8 @@ concurrency=1)`, `check(name)`, `on_start`, `on_stop`, `on_config`, `on_restored
 не больше 256 КБ, больше — ошибка до отправки: файлы идут через бакет.
 
 **Приём.** Заголовки проверяются кодом с теми же правилами, что
-`envelope.schema.json`; тест сверяет оба на одних примерах. Лишний `ce-*` заголовок —
-ошибка, как в схеме. Битый конверт у запроса — `bad_request`, у события — сразу в
+`envelope.schema.json`; тест сверяет оба на одних примерах. Неизвестный заголовок —
+ошибка, как в схеме; служебные заголовки сервера `Nats-*` пропускаются. Битый конверт у запроса — `bad_request`, у события — сразу в
 мёртвые письма.
 
 **ULID:** 48 бит — миллисекунды Unix, 80 бит — `secrets.token_bytes`, Crockford
@@ -129,6 +129,10 @@ base32. Порядок внутри одной миллисекунды не г�
   или в модуле. Не прошло — `bad_request` с путём поля в `details`, обработчик не
   вызывается.
 - `needs_pass=True`: пропуск проверяется до обработчика; нет или не прошёл — `denied`.
+  Пропуск, пришедший в `ce-alterpass` без `needs_pass`, SDK тоже проверяет: модуль не
+  получит в `req.pass_` непроверенный пропуск.
+- Тип `ce-type` запроса — `<интерфейс>.<метод>.v<N>` (`raw.records.get.v1`); не совпал с
+  адресом — `bad_request`.
 - Ответ — заголовок `alter-status` и тело. Обработчик возвращает тело (`ok`) или
   бросает `BadRequest`, `Denied`, `NotFound`, `Conflict`, `Unavailable(retry_after)`,
   `Timeout`, `Internal`. Любое другое исключение — `internal`, в журнал — тип и стек.
@@ -239,11 +243,12 @@ await app.files.save(ref, Path("/data/attachments") / ref.key)
 
 `alterme.testing`:
 
-- `nats` — фикстура соединения с тестовым NATS (`ALTERME_TEST_NATS`,
-  `ALTERME_TEST_NATS_SEED`); без них тесты шины пропускаются, с
-  `ALTERME_REQUIRE_NATS=1` — падают;
-- `bus` — создаёт потоки, потребителей и бакеты по таблицам этого документа и
-  [шины](contracts/bus.md), с уникальным префиксом на тест и уборкой после;
+- `nats_server()` и `connect()` — тестовый NATS из `ALTERME_TEST_NATS` и
+  `ALTERME_TEST_NATS_SEED` или из файлов, которые оставил `tools/test-nats.sh`; без
+  сервера тесты шины пропускаются, с `ALTERME_REQUIRE_NATS=1` — падают;
+- `Bus` — создаёт потоки, потребителей и бакеты по таблицам этого документа и
+  [шины](contracts/bus.md); `reset()` удаляет все потоки: тестовый сервер принадлежит
+  тестам;
 - `Gate` — пара ключей Ed25519, создаётся в тесте; отвечает на `rpc.gate.v1.keys` и
   выпускает пропуска с любыми полями, в том числе нарочно неправильные; умеет сменить
   ключ;
@@ -253,15 +258,22 @@ await app.files.save(ref, Path("/data/attachments") / ref.key)
 ## Канарейки
 
 ```python
-from alterme.testing import CanaryRecord, PassCanaries
+from alterme.testing import CanaryCall, CanaryRecord, PassCanaries
 
 class TestNotesCanaries(PassCanaries):
-    app = notes.app
+    instance = "notes"
+    act_name = "notes.pin"                    # если есть действия
 
-    async def seed(self, records: list[CanaryRecord]) -> None:
+    def make_app(self) -> Module:
+        return notes.create_app()             # новый экземпляр на каждую канарейку
+
+    def manifest(self):
+        return Path("alterme.yaml")
+
+    async def seed(self, app, records: list[CanaryRecord]) -> None:
         ...                                   # положить записи с этими сферами
 
-    async def read(self, call, ids: list[str]) -> list[str]:
+    async def read(self, call: CanaryCall, ids: list[str]) -> list[str]:
         ...                                   # вызвать метод чтения, вернуть отданные id
 
     async def write(self, call, spheres: list[str]) -> None: ...   # если есть запись
@@ -270,6 +282,8 @@ class TestNotesCanaries(PassCanaries):
 
 `call` — вызов через шину от имени экземпляра-предъявителя с подготовленным
 пропуском. Методы `write` и `act` необязательны: нет метода — нет и этих канареек.
+`prepare_bus(nc)` создаёт потоки и потребителей, если модулю они нужны для старта.
+Набор ставится с пакетом: `alterme-sdk[testing]` (pytest и pytest-asyncio).
 
 | Канарейка | Ждём |
 |---|---|
@@ -287,8 +301,9 @@ class TestNotesCanaries(PassCanaries):
 Последняя строка нужна, чтобы модуль, который отказывает всем, не прошёл набор.
 
 **Готово, когда** — тесты SDK: образец с правильной проверкой проходит набор, а три
-нарочно сломанных — не сверяет `bearer`, не смотрит сроки (оба разбирают пропуск в
-обход SDK), не зовёт `require_read` — канарейки ловят.
+нарочно сломанных — не сверяет `bearer`, не смотрит сроки (оба подменяют проверку SDK
+своей через `app.passes`), не зовёт `can_read` — канарейки ловят, и каждый ловят только
+там, где он сломан.
 
 ## Пульс, настройки, остановка
 
@@ -315,7 +330,8 @@ class TestNotesCanaries(PassCanaries):
 
 **SIGTERM и SIGINT:** перестать брать новые события и запросы; до 25 с ждать начатые
 обработчики; не успевшие — отмена и `nak` без задержки, чтобы письмо досталось
-следующему запуску; `on_stop`; `drain` соединения; выход с кодом 0 до 30 с.
+следующему запуску; `on_stop`; снять подписки, `flush` и закрыть соединение — `drain`
+ждал бы pull-запросов, которые сервер ещё держит; выход с кодом 0 до 30 с.
 
 ## Журнал
 
@@ -338,7 +354,7 @@ class TestNotesCanaries(PassCanaries):
 |---|---|
 | ответы на свои запросы | подписка `_INBOX.<экземпляр>.>` (а не `_INBOX.>`: иначе модуль читал бы чужие ответы) |
 | отвечать на запросы | подписка на свои `rpc.…`, `allow_responses` |
-| события | публикация `evt.<область>.<событие>.v<N>.<экземпляр>`; `$JS.API.CONSUMER.MSG.NEXT.<поток>.<потребитель>`, `$JS.ACK.<поток>.<потребитель>.>` и `$JS.API.CONSUMER.INFO.<поток>.<потребитель>` — по каждому своему потребителю |
+| события | публикация `evt.<область>.<событие>.v<N>.<экземпляр>`; `$JS.API.STREAM.NAMES` — найти поток по адресу; `$JS.API.CONSUMER.MSG.NEXT.<поток>.<потребитель>`, `$JS.ACK.<поток>.<потребитель>.>` и `$JS.API.CONSUMER.INFO.<поток>.<потребитель>` — по каждому своему потребителю |
 | мёртвые письма | публикация `evt.sys.dead-letter.v1.<экземпляр>` |
 | служебное | публикация и подписка `sys.<экземпляр>.>` |
 | свой бакет | чтение потока `OBJ_in-<экземпляр>` через временного потребителя |
