@@ -70,3 +70,10 @@ def test_unknown_contract(tmp_path):
     )
     with pytest.raises(ValueError, match="contract"):
         instance.load(tmp_path)
+
+
+def test_data_owner_requires_canary():
+    owner_manifest = {**MANIFEST, "data": {"access": "none", "owner": True}}
+    with pytest.raises(ManifestMismatch, match="@canary"):
+        Manifest.from_dict(owner_manifest).check({NOTES}, {"raw.stored.v1"})
+    Manifest.from_dict(owner_manifest).check({NOTES}, {"raw.stored.v1"}, has_canary=True)

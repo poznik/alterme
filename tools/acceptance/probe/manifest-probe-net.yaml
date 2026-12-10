@@ -1,8 +1,8 @@
 manifest: 1
 id: probe-net
 version: 1.0.0
-name: Проба с интернетом
-summary: Модуль приёмки с доступом в интернет.
+name: Проба с интернетом и данными
+summary: Модуль приёмки с интернетом, каналом, служебным доступом и канарейкой.
 kind: other
 license: Apache-2.0
 image: 127.0.0.1:5000/alterme-probe-net
@@ -10,7 +10,9 @@ instances: many
 provides:
   rpc:
     - interface: probe.v1
-      methods: [ping]
+      methods: [ping, secret]
+    - interface: channel.v1
+      methods: [capabilities]
   events:
     - probe.pinged.v1
 uses:
@@ -20,7 +22,8 @@ uses:
   events:
     - probe.pinged.v1
 data:
-  access: none
+  access: service
+  owner: true
 network:
   internet:
     - example.com
@@ -45,6 +48,9 @@ config:
     expect_internet:
       type: boolean
       default: true
+    leak:
+      type: boolean
+      default: false
 secrets:
   - key: token
     title: Тестовый секрет

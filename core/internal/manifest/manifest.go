@@ -99,6 +99,7 @@ type RPC struct {
 type Tool struct {
 	Name string `json:"name"`
 	Kind string `json:"kind"`
+	Act  string `json:"act,omitempty"`
 }
 
 // AI is an operation of the AI router.
@@ -110,6 +111,7 @@ type AI struct {
 // Data is the access to user data.
 type Data struct {
 	Access string `json:"access"`
+	Owner  bool   `json:"owner,omitempty"`
 }
 
 // Secret is a secret the module asks for.

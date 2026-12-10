@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import {
   ApiError,
   errorMessage,
+  fetchCatalogVersion,
   fetchInstance,
   fetchInstanceLogs,
   fetchInstances,
@@ -11,9 +12,11 @@ import {
   stopInstance,
   updateInstanceConfig,
   updateInstanceSecrets,
+  updateServiceSpheres,
   type FieldError,
   type InstanceDetail,
   type InstanceSummary,
+  type Sphere,
 } from "../api";
 import { SchemaForm } from "../ui/SchemaForm";
 
@@ -146,6 +149,11 @@ function ModuleDetailView({ name }: { name: string }) {
   const [secBusy, setSecBusy] = useState(false);
   const [secMsg, setSecMsg] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
+  const [allSpheres, setAllSpheres] = useState<Sphere[] | null>(null);
+  const [spheresDraft, setSpheresDraft] = useState<string[] | null>(null);
+  const [spheresBusy, setSpheresBusy] = useState(false);
+  const [spheresMsg, setSpheresMsg] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
   const [powerBusy, setPowerBusy] = useState(false);
   const [powerErr, setPowerErr] = useState<string | null>(null);
 
@@ -163,6 +171,7 @@ function ModuleDetailView({ name }: { name: string }) {
         setDet(d);
         setLoadErr(null);
         setConfigDraft((prev) => (prev === null ? d.config : prev));
+        setSpheresDraft((prev) => (prev === null ? (d.serviceSpheres ?? []) : prev));
       }),
     [name],
   );
@@ -215,6 +224,37 @@ function ModuleDetailView({ name }: { name: string }) {
       });
     return () => ctrl.abort();
   }, [name]);
+
+  const detModule = det?.module;
+  const detVersion = det?.version;
+  const detDataAccess = det?.dataAccess;
+
+  useEffect(() => {
+    if (!detModule || !detVersion || detDataAccess !== "service") return;
+    const ctrl = new AbortController();
+    fetchCatalogVersion(detModule, detVersion, ctrl.signal)
+      .then((ver) => {
+        if (ver.spheres) setAllSpheres(ver.spheres);
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [detModule, detVersion, detDataAccess]);
+
+  async function onSaveSpheres(e: FormEvent) {
+    e.preventDefault();
+    if (!det || !spheresDraft) return;
+    setSpheresBusy(true);
+    setSpheresMsg(null);
+    try {
+      await updateServiceSpheres(det.name, spheresDraft);
+      setSpheresMsg({ kind: "ok", text: "Служебные сферы обновлены (действуют в течение 5 минут)." });
+      await loadOnce();
+    } catch (err: unknown) {
+      setSpheresMsg({ kind: "error", text: errorMessage(err) });
+    } finally {
+      setSpheresBusy(false);
+    }
+  }
 
   async function onTogglePower() {
     if (!det) return;
@@ -414,6 +454,56 @@ function ModuleDetailView({ name }: { name: string }) {
         </section>
       )}
 
+      {det.dataAccess === "service" && spheresDraft && (
+        <section className="card narrow">
+          <h2>Служебные сферы</h2>
+          <form onSubmit={onSaveSpheres}>
+            {allSpheres && allSpheres.length > 0 ? (
+              allSpheres.map((sp) => (
+                <label className="check-row" key={sp.id}>
+                  <input
+                    type="checkbox"
+                    disabled={spheresBusy || det.phase !== "ready"}
+                    checked={spheresDraft.includes(sp.id)}
+                    onChange={() =>
+                      setSpheresDraft((prev) =>
+                        prev ? (prev.includes(sp.id) ? prev.filter((x) => x !== sp.id) : [...prev, sp.id]) : [sp.id],
+                      )
+                    }
+                  />
+                  {sp.title} (<code>{sp.id}</code>)
+                </label>
+              ))
+            ) : (
+              <p className="note">
+                Выбрано: {spheresDraft.length > 0 ? spheresDraft.join(", ") : "ни одной"} (список сфер не загружен).
+              </p>
+            )}
+            {spheresMsg && (
+              <p className={spheresMsg.kind === "ok" ? "ok" : "error"} role="alert">
+                {spheresMsg.text}
+              </p>
+            )}
+            <button type="submit" disabled={spheresBusy || det.phase !== "ready"} style={{ marginTop: 10 }}>
+              {spheresBusy ? "Сохраняю…" : "Сохранить сферы"}
+            </button>
+          </form>
+        </section>
+      )}
+
+      {det.places && det.places.length > 0 && (
+        <section className="card">
+          <h2>Места вахтёра</h2>
+          <ul className="rights-list">
+            {det.places.map((p) => (
+              <li key={`${p.id}-${p.role}`}>
+                <b>{p.title}</b> (<code>{p.id}</code>) — {p.role === "channel" ? "канал" : "обслуживающий"}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       <section className="card">
         <h2>Права</h2>
         <ul className="rights-list">
@@ -441,6 +531,11 @@ function ModuleDetailView({ name }: { name: string }) {
       <section className="card narrow">
         <h2>Удаление</h2>
         <p className="note">Удалятся контейнер, файлы, том и база данных экземпляра. Отменить это нельзя.</p>
+        {det.places && det.places.length > 0 && (
+          <p className="note">
+            В вахтёре связаны места ({det.places.length}): места канала удалятся, у мест помощника будет снята привязка.
+          </p>
+        )}
         <form onSubmit={onRemove}>
           <div className="field">
             <label>Введите имя «{det.name}» для подтверждения</label>

@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/poznik/alterme/main/contracts/gate/v1/pass.service.schema.json",
+  "title": "gate.v1 pass.service request",
+  "description": "Request a service pass for operator-selected spheres. See docs/contracts/pass.md.",
+  "type": "object",
+  "additionalProperties": false
+}

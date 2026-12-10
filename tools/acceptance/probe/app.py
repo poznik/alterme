@@ -10,9 +10,11 @@ from typing import Any
 import nats
 import psycopg
 
-from alterme import Event, FileRef, Module, Request
+from alterme import Event, FileRef, Module, Pass, Request
+from alterme.instance import Manifest
 
 app = Module()
+_manifest = Manifest.load()
 
 _peer_file_ok = False
 _peer_event_ok = False
@@ -41,6 +43,35 @@ async def on_config(new_cfg: dict[str, Any]) -> None:
 @app.rpc("probe.v1", "ping")
 async def ping(req: Request) -> dict[str, Any]:
     return {"greeting": app.config.get("greeting", ""), "by": app.instance.name}
+
+
+if ("probe.v1", "secret") in _manifest.provides_rpc:
+
+    @app.rpc("probe.v1", "secret", needs_pass=True)
+    async def secret(req: Request) -> dict[str, Any]:
+        assert req.pass_ is not None
+        req.pass_.require_read(["family"])
+        return {
+            "sub": req.pass_.sub,
+            "kind": req.pass_.kind,
+            "read": sorted(req.pass_.read),
+        }
+
+
+if ("channel.v1", "capabilities") in _manifest.provides_rpc:
+
+    @app.rpc("channel.v1", "capabilities")
+    async def capabilities(req: Request) -> dict[str, Any]:
+        return {"text": True}
+
+
+if _manifest.owner:
+
+    @app.canary
+    async def on_canary(pass_: Pass, foreign: list[str]) -> list[list[str]]:
+        if app.config.get("leak"):
+            return [foreign[:1] or ["work"]]
+        return []
 
 
 @app.event("probe.pinged.v1")

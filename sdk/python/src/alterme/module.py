@@ -40,7 +40,7 @@ from .errors import (
 )
 from .files import Files
 from .instance import Instance, Manifest
-from .passes import KeyCache, Pass, PassVerifier, parse_jwks
+from .passes import IssuedPass, KeyCache, Pass, PassVerifier, parse_jwks
 
 log = logging.getLogger("alterme")
 
@@ -148,6 +148,7 @@ class Module:
         self._on_stop: list[Callable[[], Awaitable[None]]] = []
         self._on_config: Callable[[dict[str, Any]], Awaitable[None]] | None = None
         self._on_restored: Callable[[], Awaitable[None]] | None = None
+        self._canary: Callable[[Pass, list[str]], Awaitable[list[list[str]]]] | None = None
         self._schema_roots = [schemas_dir] if schemas_dir else []
         self._nc: Client | None = None
         self._js: JetStreamContext | None = None
@@ -159,7 +160,10 @@ class Module:
         self.config: dict[str, Any] = {}
         self.files = Files(self)
         self.log = logging.getLogger("alterme.module")
-        self.passes = PassVerifier(KeyCache(self._fetch_gate_keys))
+        self.passes = PassVerifier(
+            KeyCache(self._fetch_gate_keys),
+            rpc_call=self._call_gate,
+        )
 
     # -- registration ------------------------------------------------------------------
 
@@ -209,6 +213,14 @@ class Module:
 
     def on_restored(self, fn: F) -> F:
         self._on_restored = fn
+        return fn
+
+    def canary(
+        self, fn: Callable[[Pass, list[str]], Awaitable[list[list[str]]]]
+    ) -> Callable[[Pass, list[str]], Awaitable[list[list[str]]]]:
+        if self._canary is not None:
+            raise ValueError("canary handler is registered twice")
+        self._canary = fn
         return fn
 
     # -- state -------------------------------------------------------------------------
@@ -268,7 +280,7 @@ class Module:
             if isinstance(log_handler.formatter, json_log.JsonFormatter):
                 log_handler.formatter.instance = inst.name
         self._manifest = manifest or Manifest.load()
-        self._manifest.check(set(self._rpc), set(self._events))
+        self._manifest.check(set(self._rpc), set(self._events), has_canary=self._canary is not None)
         self.config = inst.read_config()
         self._stopping.clear()
         self._nc = await nats.connect(
@@ -305,6 +317,8 @@ class Module:
         running.subs.append(
             await self.nc.subscribe(f"{sys_base}.restored", cb=self._on_restored_msg)
         )
+        if self._canary is not None:
+            running.subs.append(await self.nc.subscribe(f"{sys_base}.canary", cb=self._on_canary))
         for handler in self._events.values():
             sub = await self._bind(handler)
             running.pulls.append(sub)
@@ -438,7 +452,7 @@ class Module:
         body: Any = None,
         *,
         instance: str | None = None,
-        pass_: Pass | str | None = None,
+        pass_: Pass | IssuedPass | str | None = None,
         spheres: list[str] | tuple[str, ...] | None = None,
         timeout: float = REQUEST_TIMEOUT,
     ) -> Any:
@@ -455,13 +469,13 @@ class Module:
         method: str,
         body: Any,
         instance: str | None,
-        pass_: Pass | str | None,
+        pass_: Pass | IssuedPass | str | None,
         spheres: list[str] | tuple[str, ...] | None,
         timeout: float,
     ) -> Any:
         name, version = split_interface(interface)
         subject = f"rpc.{name}.{version}.{method}" + (f".{instance}" if instance else "")
-        token = pass_.token if isinstance(pass_, Pass) else pass_
+        token = pass_.token if isinstance(pass_, (Pass, IssuedPass)) else pass_
         headers = envelope.build(
             instance=self.instance.name,
             type=f"{name}.{method}.{version}",
@@ -489,6 +503,9 @@ class Module:
     async def _fetch_gate_keys(self) -> dict[str, Any]:
         body = await self._call("gate.v1", "keys", None, None, None, None, REQUEST_TIMEOUT)
         return dict(parse_jwks(body))
+
+    async def _call_gate(self, interface: str, method: str, body: Any) -> Any:
+        return await self._call(interface, method, body, None, None, None, REQUEST_TIMEOUT)
 
     # -- events ------------------------------------------------------------------------
 
@@ -706,3 +723,35 @@ class Module:
                 log.exception("on_restored failed")
         if msg.reply:
             await self._reply(msg, {})
+
+    async def _on_canary(self, msg: Msg) -> None:
+        if not msg.reply or self._canary is None:
+            return
+        try:
+            env = envelope.parse(msg.headers)
+        except EnvelopeError as exc:
+            await self._reply_error(msg, BadRequest("bad envelope", details={"envelope": str(exc)}))
+            return
+        with trace.use(env.traceparent):
+            try:
+                if env.instance != "gate" or not msg.reply.startswith("_INBOX.gate."):
+                    raise Denied("canary is restricted to gate")
+                body = envelope.decode_body(msg.data)
+                if not isinstance(body, dict):
+                    raise BadRequest("canary payload must be an object")
+                token = body.get("pass")
+                foreign = body.get("foreign") or []
+                if not isinstance(token, str) or not isinstance(foreign, list):
+                    raise BadRequest("canary payload requires pass and foreign")
+                pass_ = await self.passes.verify(token, "gate")
+                if pass_.kind != "canary":
+                    raise Denied("canary requires a canary pass")
+                released = await self._canary(pass_, [str(x) for x in foreign])
+                await self._reply(msg, {"released": released[:100]})
+            except EnvelopeError as exc:
+                await self._reply_error(msg, BadRequest(str(exc)))
+            except BusError as exc:
+                await self._reply_error(msg, exc)
+            except Exception:
+                log.exception("canary handler failed")
+                await self._reply_error(msg, Internal())

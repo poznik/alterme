@@ -18,6 +18,7 @@ RUN go mod download
 COPY cmd/ cmd/
 COPY internal/ internal/
 COPY --from=web /src/web/dist/ internal/webui/dist/
+COPY --from=web /src/web/dist-gate/ internal/gateui/dist/
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=$VERSION" \
     -o /out/alterme-core ./cmd/alterme-core

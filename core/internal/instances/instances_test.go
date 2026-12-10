@@ -584,3 +584,75 @@ func TestRecoverCleansInterrupted(t *testing.T) {
 		t.Fatalf("interrupted instances left: %+v", rows)
 	}
 }
+
+func TestSnapshotInstancesRunningStates(t *testing.T) {
+	mgr, _, _, st, mod := setupManager(t, "many", "")
+	ctx := context.Background()
+	now := time.Now().UTC()
+	manBytes, _ := json.Marshal(mod.Raw)
+
+	for _, tc := range []struct {
+		name    string
+		desired string
+	}{
+		{"a-run", store.DesiredRunning},
+		{"b-stop", store.DesiredStopped},
+	} {
+		if err := st.AddInstance(ctx, store.Instance{
+			Name: tc.name, Module: mod.ID, Version: mod.Version, Manifest: manBytes,
+			Phase: store.PhaseReady, Desired: tc.desired, Config: []byte("{}"),
+			RightsSHA256: "x", ConsentedAt: now, CreatedAt: now,
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Before Supervisor reconciles (missing from Supervisor or StateUnknown), DesiredRunning stays true.
+	list, err := mgr.snapshotInstances(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]bool{}
+	for _, item := range list {
+		byName[item.Name] = item.Running
+	}
+	if !byName["a-run"] || byName["b-stop"] {
+		t.Fatalf("unexpected pre-reconcile snapshot: %+v", byName)
+	}
+
+	// Registered in Supervisor with StateUnknown: still true until Supervisor reports actual state.
+	comp, err := mgr.buildComponent("a-run", mod, "1000:1000", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.sup.Add(comp)
+	list, err = mgr.snapshotInstances(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range list {
+		if item.Name == "a-run" && !item.Running {
+			t.Fatalf("expected Running=true in StateUnknown, got %+v", item)
+		}
+	}
+
+	// Reconciled as StateStopped even while DB Desired=running: snapshot reports Running=false.
+	if err := st.SetInstanceDesired(ctx, "a-run", store.DesiredStopped); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.sup.ReconcileComponent(ctx, "mod-a-run"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetInstanceDesired(ctx, "a-run", store.DesiredRunning); err != nil {
+		t.Fatal(err)
+	}
+	list, err = mgr.snapshotInstances(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range list {
+		if item.Name == "a-run" && item.Running {
+			t.Fatalf("expected Running=false in StateStopped, got %+v", item)
+		}
+	}
+}

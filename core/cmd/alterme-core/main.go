@@ -1,8 +1,9 @@
 // Command alterme-core runs the AlterMe control plane.
 //
-//	alterme-core [serve] [--listen :8443] [--data /data] [--hostnames a,b]
-//	             [--install alterme] [--docker unix:///run/alterme/proxy/docker.sock]
-//	             [--run /run/alterme]
+//	alterme-core [serve] [--listen :8443] [--ui-listen :8444] [--data /data]
+//	             [--hostnames a,b] [--install alterme]
+//	             [--docker unix:///run/alterme/proxy/docker.sock] [--run /run/alterme]
+//	alterme-core gate [--data /data] [--run /run/alterme]
 //	alterme-core setup-code [--data /data]
 //	alterme-core docker-proxy [--install alterme] [--listen /run/alterme/proxy/docker.sock]
 //	             [--docker /var/run/docker.sock]
@@ -17,10 +18,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -29,11 +32,14 @@ import (
 	"github.com/poznik/alterme/core/internal/catalog"
 	"github.com/poznik/alterme/core/internal/docker"
 	"github.com/poznik/alterme/core/internal/dockerproxy"
+	"github.com/poznik/alterme/core/internal/gate"
+	"github.com/poznik/alterme/core/internal/gateui"
 	"github.com/poznik/alterme/core/internal/instances"
 	"github.com/poznik/alterme/core/internal/server"
 	"github.com/poznik/alterme/core/internal/store"
 	"github.com/poznik/alterme/core/internal/system"
 	"github.com/poznik/alterme/core/internal/tlscert"
+	"github.com/poznik/alterme/core/internal/uiproxy"
 	"github.com/poznik/alterme/core/internal/webui"
 )
 
@@ -57,6 +63,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
+	case "gate":
+		logger := slog.New(slog.NewJSONHandler(stdout, nil))
+		if err := runGate(args, logger); err != nil {
+			logger.Error("gate stopped", "err", err)
+			return 1
+		}
+		return 0
 	case "setup-code":
 		return setupCode(args, stdout, stderr)
 	case "docker-proxy":
@@ -70,7 +83,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stdout, version)
 		return 0
 	default:
-		_, _ = fmt.Fprintf(stderr, "неизвестная команда %q; есть serve, setup-code, docker-proxy, version\n", cmd)
+		_, _ = fmt.Fprintf(stderr, "неизвестная команда %q; есть serve, gate, setup-code, docker-proxy, version\n", cmd)
 		return 2
 	}
 }
@@ -114,6 +127,9 @@ func setupCode(args []string, stdout, stderr io.Writer) int {
 func serve(args []string, logger *slog.Logger) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	listen := fs.String("listen", ":8443", "HTTPS listen address")
+	uiListen := fs.String("ui-listen", ":8444", "UI proxy HTTPS listen address; empty disables the UI proxy")
+	uiPublicPort := fs.Int("ui-public-port", 0, "public port of the UI proxy (defaults to the --ui-listen port)")
+	corePublicPort := fs.Int("core-public-port", 0, "public port of the core HTTPS server (defaults to the --listen port)")
 	data := fs.String("data", "/data", "core data directory")
 	hostnames := fs.String("hostnames", "", "comma-separated names and addresses the core is reached by")
 	install := fs.String("install", "alterme", "installation name: the prefix of its containers, volumes and network")
@@ -125,6 +141,14 @@ func serve(args []string, logger *slog.Logger) error {
 	}
 	if !validInstall(*install) {
 		return fmt.Errorf("install name %q: latin lowercase letters, digits and dashes", *install)
+	}
+	corePort := *corePublicPort
+	if corePort <= 0 {
+		corePort = parsePort(*listen, 8443)
+	}
+	uiPort := *uiPublicPort
+	if uiPort <= 0 && *uiListen != "" {
+		uiPort = parsePort(*uiListen, 8444)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -168,8 +192,9 @@ func serve(args []string, logger *slog.Logger) error {
 
 	var comps server.Components
 	var insts server.Instances
+	var gateComp *system.Gate
 	if *dockerAddr != "" {
-		d, sup, nats, pg, err := supervisor(*install, *dockerAddr, *runDir, st, logger)
+		d, sup, nats, pg, gc, err := supervisor(*install, *dockerAddr, *runDir, st, logger)
 		if err != nil {
 			return err
 		}
@@ -189,8 +214,13 @@ func serve(args []string, logger *slog.Logger) error {
 		go mgr.Run(ctx)
 		comps = sup
 		insts = mgr
+		gateComp = gc
 	}
 
+	tlsCfg := &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{cert.Certificate},
+	}
 	srv := &http.Server{
 		Addr: *listen,
 		Handler: server.New(server.Config{
@@ -203,11 +233,9 @@ func serve(args []string, logger *slog.Logger) error {
 			Components: comps,
 			Catalog:    cat,
 			Instances:  insts,
+			UIPort:     uiPort,
 		}),
-		TLSConfig: &tls.Config{
-			MinVersion:   tls.VersionTLS12,
-			Certificates: []tls.Certificate{cert.Certificate},
-		},
+		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -217,11 +245,45 @@ func serve(args []string, logger *slog.Logger) error {
 		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelDebug),
 	}
 
-	errc := make(chan error, 1)
+	var uiSrv *http.Server
+	if *uiListen != "" {
+		uiSrv = &http.Server{
+			Addr: *uiListen,
+			Handler: uiproxy.New(uiproxy.Config{
+				Auth:     svc,
+				CorePort: corePort,
+				Logger:   logger,
+				Resolve: func(rctx context.Context, name string) (uiproxy.Target, bool, error) {
+					if name == "gate" && gateComp != nil {
+						key, err := gateComp.ProxyKey(rctx)
+						if err != nil {
+							return uiproxy.Target{}, true, err
+						}
+						return uiproxy.Target{URL: gateComp.UpstreamURL(), Key: key}, true, nil
+					}
+					return uiproxy.Target{}, false, nil
+				},
+			}),
+			TLSConfig:         tlsCfg,
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      60 * time.Second,
+			IdleTimeout:       2 * time.Minute,
+			ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelDebug),
+		}
+	}
+
+	errc := make(chan error, 2)
 	go func() {
 		logger.Info("core listening", "addr", *listen, "version", version)
 		errc <- srv.ListenAndServeTLS("", "")
 	}()
+	if uiSrv != nil {
+		go func() {
+			logger.Info("ui proxy listening", "addr", *uiListen, "public_port", uiPort)
+			errc <- uiSrv.ListenAndServeTLS("", "")
+		}()
+	}
 
 	select {
 	case err := <-errc:
@@ -235,7 +297,37 @@ func serve(args []string, logger *slog.Logger) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	logger.Info("core shutting down")
-	return srv.Shutdown(shutdownCtx)
+	err = srv.Shutdown(shutdownCtx)
+	if uiSrv != nil {
+		if uerr := uiSrv.Shutdown(shutdownCtx); err == nil && !errors.Is(uerr, http.ErrServerClosed) {
+			err = uerr
+		}
+	}
+	return err
+}
+
+func parsePort(addr string, fallback int) int {
+	_, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fallback
+	}
+	p, err := strconv.Atoi(portStr)
+	if err != nil || p <= 0 {
+		return fallback
+	}
+	return p
+}
+
+func runGate(args []string, logger *slog.Logger) error {
+	fs := flag.NewFlagSet("gate", flag.ContinueOnError)
+	data := fs.String("data", "/data", "gatekeeper data directory")
+	runDir := fs.String("run", "/run/alterme", "gatekeeper runtime files directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return gate.Run(ctx, *data, *runDir, gateui.FS(), logger)
 }
 
 func pruneSessions(ctx context.Context, svc *auth.Service, logger *slog.Logger) {
@@ -268,17 +360,19 @@ func validInstall(name string) bool {
 }
 
 // supervisor wires the system components of the installation.
-func supervisor(install, dockerAddr, runDir string, st *store.Store, logger *slog.Logger) (*docker.Client, *system.Supervisor, *system.NATS, *system.Postgres, error) {
+func supervisor(install, dockerAddr, runDir string, st *store.Store, logger *slog.Logger) (*docker.Client, *system.Supervisor, *system.NATS, *system.Postgres, *system.Gate, error) {
 	d, err := docker.New(dockerAddr)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	sup := system.New(system.Config{Install: install, Docker: d, Journal: st, Logger: logger})
 	nats := system.NewNATS(sup, d, st, filepath.Join(runDir, "nats"))
 	pg := system.NewPostgres(sup, st, filepath.Join(runDir, "postgres"))
+	gc := system.NewGate(sup, nats, st, filepath.Join(runDir, "instances", "gate"), version)
 	sup.Add(nats)
 	sup.Add(pg)
-	return d, sup, nats, pg, nil
+	sup.Add(gc)
+	return d, sup, nats, pg, gc, nil
 }
 
 // dockerProxy serves the Docker socket proxy of an installation.

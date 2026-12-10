@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
@@ -96,6 +97,11 @@ type Networked interface {
 	ExtraNetworks() []string
 }
 
+// Detailed is a component that provides extra status fields for Health.
+type Detailed interface {
+	Details() any
+}
+
 // Component states shown on the Health page.
 const (
 	StateRunning     = "running"
@@ -135,6 +141,9 @@ const (
 	KindRemoved       = "removed"
 	KindSilent        = "silent"
 	KindConfigApplied = "config_applied"
+	KindCanaryOK      = "canary_ok"
+	KindCanaryLeak    = "canary_leak"
+	KindCanarySilent  = "canary_silent"
 )
 
 // DockerComponent is the name of the Docker connection in states and the log.
@@ -164,6 +173,7 @@ type Status struct {
 	Since     *time.Time `json:"since,omitempty"`
 	CheckedAt *time.Time `json:"checked_at,omitempty"`
 	Message   string     `json:"message,omitempty"`
+	Details   any        `json:"details,omitempty"`
 }
 
 type compState struct {
@@ -191,10 +201,11 @@ type Supervisor struct {
 
 	pass sync.Mutex // one pass over Docker at a time
 
-	mu     sync.Mutex
-	comps  []Component
-	docker Status
-	states map[string]*compState
+	mu        sync.Mutex
+	comps     []Component
+	docker    Status
+	states    map[string]*compState
+	coreImage atomic.Value
 
 	wake chan struct{}
 }
@@ -261,10 +272,20 @@ func (s *Supervisor) Statuses() []Status {
 	out := []Status{s.docker}
 	for _, c := range s.comps {
 		if isSystem(c) {
-			out = append(out, s.states[c.Name()].Status)
+			st := s.states[c.Name()].Status
+			if d, ok := c.(Detailed); ok {
+				st.Details = d.Details()
+			}
+			out = append(out, st)
 		}
 	}
 	return out
+}
+
+// CoreImage returns the sha256 image ID of the running core container, if known.
+func (s *Supervisor) CoreImage() string {
+	v, _ := s.coreImage.Load().(string)
+	return v
 }
 
 // Status returns the state of one component.
@@ -502,6 +523,9 @@ func (s *Supervisor) ensureNetwork(ctx context.Context) error {
 		return err
 	}
 	for _, c := range cores {
+		if c.ImageID != "" {
+			s.coreImage.Store(c.ImageID)
+		}
 		if _, ok := net.Containers[c.ID]; ok || c.State != container.StateRunning {
 			continue
 		}
@@ -555,6 +579,9 @@ func (st *compState) set(state string, now time.Time, msg string) {
 }
 
 func (s *Supervisor) reconcileOne(ctx context.Context, c Component) error {
+	if c.Image().Ref() == "" {
+		return errors.New("образ компонента ещё не определён")
+	}
 	name := c.Name()
 	cname := s.ContainerName(name)
 	spec, hash := s.specOf(c)
@@ -607,8 +634,9 @@ func (s *Supervisor) reconcileOne(ctx context.Context, c Component) error {
 	switch ctr.State.Status {
 	case container.StateRunning:
 		started, _ := time.Parse(time.RFC3339Nano, ctr.State.StartedAt)
+		img := c.Image().String()
 		s.update(name, func(st *compState) {
-			st.Image = c.Image().String()
+			st.Image = img
 			switch st.State {
 			case StateRunning, StateStarting:
 			case StateFailing:

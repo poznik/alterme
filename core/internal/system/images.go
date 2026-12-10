@@ -2,15 +2,22 @@ package system
 
 // Image is a component image pinned by the digest of its multi-architecture
 // index: one digest serves amd64 and arm64. tools/pin-images.sh rewrites the
-// digests in this file from the tags.
+// digests in this file from the tags. When Local is true, Digest is a local
+// image ID (sha256:...) shared with the running core container.
 type Image struct {
 	Name   string
 	Tag    string // for people; Docker gets the digest
 	Digest string
+	Local  bool
 }
 
 // Ref is the reference Docker pulls and runs.
-func (i Image) Ref() string { return i.Name + "@" + i.Digest }
+func (i Image) Ref() string {
+	if i.Local {
+		return i.Digest
+	}
+	return i.Name + "@" + i.Digest
+}
 
 // String is the image as people read it.
 func (i Image) String() string { return i.Name + ":" + i.Tag }

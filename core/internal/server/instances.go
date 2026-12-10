@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/poznik/alterme/core/internal/catalog"
+	"github.com/poznik/alterme/core/internal/gate"
 	"github.com/poznik/alterme/core/internal/instances"
 	"github.com/poznik/alterme/core/internal/manifest"
 )
@@ -26,6 +27,8 @@ type Instances interface {
 	Get(ctx context.Context, name string) (instances.Detail, error)
 	UpdateConfig(ctx context.Context, name string, raw map[string]any) (bool, error)
 	UpdateSecrets(ctx context.Context, name string, secrets map[string]string) error
+	UpdateServiceSpheres(ctx context.Context, name string, spheres []string) error
+	GateSpheres(ctx context.Context) ([]gate.Sphere, error)
 	StartInstance(ctx context.Context, name string) error
 	StopInstance(ctx context.Context, name string) error
 	Remove(ctx context.Context, name, confirm string) error
@@ -76,14 +79,23 @@ func (h *handler) catalogVersion(w http.ResponseWriter, r *http.Request, _ sessi
 	if secrets == nil {
 		secrets = []manifest.Secret{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"manifest":      mod.Raw,
 		"rights":        lines,
 		"rights_sha256": hash,
 		"config_schema": mod.Config,
 		"secrets":       secrets,
 		"default_name":  defName,
-	})
+	}
+	if mod.Data.Access == "service" && h.Instances != nil {
+		if spheres, err := h.Instances.GateSpheres(r.Context()); err == nil {
+			resp["spheres"] = spheres
+		} else {
+			resp["spheres"] = []gate.Sphere{}
+			resp["spheres_error"] = err.Error()
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *handler) instancesList(w http.ResponseWriter, r *http.Request, _ session) {
@@ -158,6 +170,24 @@ func (h *handler) instanceSecrets(w http.ResponseWriter, r *http.Request, _ sess
 		return
 	}
 	if err := h.Instances.UpdateSecrets(r.Context(), r.PathValue("name"), body); err != nil {
+		h.writeInstanceError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *handler) instanceServiceSpheres(w http.ResponseWriter, r *http.Request, _ session) {
+	if h.Instances == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "Ядро запущено без Docker.")
+		return
+	}
+	var body struct {
+		Spheres []string `json:"spheres"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if err := h.Instances.UpdateServiceSpheres(r.Context(), r.PathValue("name"), body.Spheres); err != nil {
 		h.writeInstanceError(w, r, err)
 		return
 	}
@@ -241,10 +271,13 @@ func (h *handler) writeInstanceError(w http.ResponseWriter, r *http.Request, err
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, instances.ErrNameTaken), errors.Is(err, instances.ErrSingleInstance), errors.Is(err, instances.ErrInstalling):
 		writeError(w, http.StatusConflict, "conflict", err.Error())
+	case errors.Is(err, instances.ErrGateUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
 	case errors.Is(err, instances.ErrInvalidName),
 		errors.Is(err, instances.ErrRightsMismatch),
 		errors.Is(err, instances.ErrMissingSecret),
 		errors.Is(err, instances.ErrInvalidSecret),
+		errors.Is(err, instances.ErrInvalidServiceSpheres),
 		errors.Is(err, instances.ErrBadConfirm):
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 	default:

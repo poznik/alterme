@@ -5,7 +5,7 @@ export type Session =
   | { state: "login" }
   | { state: "ok"; account: Account };
 
-export type CoreInfo = { version: string; startedAt: string };
+export type CoreInfo = { version: string; startedAt: string; uiPort?: number };
 
 export type FieldError = { path: string; message: string };
 
@@ -61,9 +61,11 @@ export function parseSession(v: unknown): Session | null {
 /** Parses GET /api/core; null for anything malformed. */
 export function parseCoreInfo(v: unknown): CoreInfo | null {
   if (!isRecord(v)) return null;
-  const { version, started_at } = v;
+  const { version, started_at, ui_port } = v;
   if (typeof version !== "string" || typeof started_at !== "string") return null;
-  return { version, startedAt: started_at };
+  const out: CoreInfo = { version, startedAt: started_at };
+  if (typeof ui_port === "number" && ui_port > 0) out.uiPort = ui_port;
+  return out;
 }
 
 /** A system component or the Docker connection, from GET /api/components. */
@@ -75,6 +77,7 @@ export type ComponentStatus = {
   since?: string;
   checkedAt?: string;
   message?: string;
+  details?: Record<string, unknown>;
 };
 
 /** An entry of the incident log, from GET /api/components/events. */
@@ -106,6 +109,7 @@ export function parseComponentStatus(v: unknown): ComponentStatus | null {
   if (since) out.since = since;
   if (checkedAt) out.checkedAt = checkedAt;
   if (message) out.message = message;
+  if (isRecord(v.details)) out.details = v.details;
   return out;
 }
 
@@ -168,6 +172,8 @@ export type CatalogSnapshot = {
 
 export type ConsentLine = { kind: string; text: string };
 export type SecretSpec = { key: string; title: string; setup?: string };
+export type Sphere = { id: string; title: string };
+export type PlaceUsage = { id: string; title: string; role: string };
 
 export type CatalogVersion = {
   manifest: Record<string, unknown>;
@@ -176,6 +182,8 @@ export type CatalogVersion = {
   configSchema?: Record<string, unknown>;
   secrets: SecretSpec[];
   defaultName: string;
+  spheres?: Sphere[];
+  spheresError?: string;
 };
 
 export type InstanceCheck = { name: string; status: string; message?: string };
@@ -195,6 +203,9 @@ export type InstanceSummary = {
 export type SecretState = SecretSpec & { set: boolean };
 
 export type InstanceDetail = InstanceSummary & {
+  dataAccess?: string;
+  serviceSpheres?: string[];
+  places?: PlaceUsage[];
   checks: InstanceCheck[];
   config: Record<string, unknown>;
   configSchema?: Record<string, unknown>;
@@ -244,6 +255,16 @@ function parseSecretSpec(v: unknown): SecretSpec | null {
   return out;
 }
 
+function parseSphere(v: unknown): Sphere | null {
+  if (!isRecord(v) || typeof v.id !== "string" || typeof v.title !== "string") return null;
+  return { id: v.id, title: v.title };
+}
+
+function parsePlaceUsage(v: unknown): PlaceUsage | null {
+  if (!isRecord(v) || typeof v.id !== "string" || typeof v.title !== "string" || typeof v.role !== "string") return null;
+  return { id: v.id, title: v.title, role: v.role };
+}
+
 export function parseCatalogVersion(v: unknown): CatalogVersion | null {
   if (!isRecord(v)) return null;
   if (!isRecord(v.manifest)) return null;
@@ -257,7 +278,7 @@ export function parseCatalogVersion(v: unknown): CatalogVersion | null {
   )
     return null;
   if (v.config_schema !== undefined && v.config_schema !== null && !isRecord(v.config_schema)) return null;
-  return {
+  const out: CatalogVersion = {
     manifest: v.manifest,
     rights,
     rightsSha256: v.rights_sha256,
@@ -265,6 +286,15 @@ export function parseCatalogVersion(v: unknown): CatalogVersion | null {
     secrets,
     defaultName: v.default_name,
   };
+  if (v.spheres !== undefined) {
+    const spheres = parseArray(v.spheres, parseSphere);
+    if (!spheres) return null;
+    out.spheres = spheres;
+  }
+  if (typeof v.spheres_error === "string" && v.spheres_error) {
+    out.spheresError = v.spheres_error;
+  }
+  return out;
 }
 
 export function parseInstanceSummary(v: unknown): InstanceSummary | null {
@@ -312,7 +342,7 @@ export function parseInstanceDetail(v: unknown): InstanceDetail | null {
   const rights = parseArray(v.rights, parseConsentLine);
   if (!checks || !secrets || !rights || !isRecord(v.config)) return null;
   if (v.config_schema !== undefined && v.config_schema !== null && !isRecord(v.config_schema)) return null;
-  return {
+  const out: InstanceDetail = {
     ...sum,
     checks,
     config: v.config,
@@ -320,6 +350,18 @@ export function parseInstanceDetail(v: unknown): InstanceDetail | null {
     secrets,
     rights,
   };
+  if (typeof v.data_access === "string") out.dataAccess = v.data_access;
+  if (v.service_spheres !== undefined) {
+    const sp = parseStringArray(v.service_spheres);
+    if (!sp) return null;
+    out.serviceSpheres = sp;
+  }
+  if (v.places !== undefined) {
+    const pl = parseArray(v.places, parsePlaceUsage);
+    if (!pl) return null;
+    out.places = pl;
+  }
+  return out;
 }
 
 function parseFieldErrors(v: unknown): FieldError[] | undefined {
@@ -425,19 +467,20 @@ export type InstallInput = {
   config: Record<string, unknown>;
   secrets: Record<string, string>;
   rightsSha256: string;
+  serviceSpheres?: string[];
 };
 
 export async function installInstance(f: InstallInput): Promise<InstanceSummary> {
-  const res = parseInstanceSummary(
-    await request("POST", "/api/instances", {
-      module: f.module,
-      version: f.version,
-      name: f.name,
-      config: f.config,
-      secrets: f.secrets,
-      rights_sha256: f.rightsSha256,
-    }),
-  );
+  const payload: Record<string, unknown> = {
+    module: f.module,
+    version: f.version,
+    name: f.name,
+    config: f.config,
+    secrets: f.secrets,
+    rights_sha256: f.rightsSha256,
+  };
+  if (f.serviceSpheres !== undefined) payload.service_spheres = f.serviceSpheres;
+  const res = parseInstanceSummary(await request("POST", "/api/instances", payload));
   if (!res) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
   return res;
 }
@@ -458,6 +501,10 @@ export async function updateInstanceConfig(name: string, config: Record<string, 
 
 export async function updateInstanceSecrets(name: string, secrets: Record<string, string>): Promise<void> {
   await request("PUT", `/api/instances/${encodeURIComponent(name)}/secrets`, secrets);
+}
+
+export async function updateServiceSpheres(name: string, spheres: string[]): Promise<void> {
+  await request("PUT", `/api/instances/${encodeURIComponent(name)}/service-spheres`, { spheres });
 }
 
 export async function startInstance(name: string): Promise<void> {

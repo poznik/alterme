@@ -19,7 +19,6 @@ import { SchemaForm } from "../ui/SchemaForm";
 const kindLabels: Record<string, string> = {
   collector: "сборщик",
   storage: "хранение",
-  access: "доступ",
   ai: "ИИ",
   processing: "обработка",
   scenario: "сценарий",
@@ -163,6 +162,7 @@ export function CatalogInstall() {
   const [config, setConfig] = useState<Record<string, unknown>>({});
   const [jsonValid, setJsonValid] = useState(true);
   const [secrets, setSecrets] = useState<Record<string, string>>({});
+  const [serviceSpheres, setServiceSpheres] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [submitErr, setSubmitErr] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldError[] | undefined>();
@@ -175,6 +175,7 @@ export function CatalogInstall() {
         setName(ver.defaultName);
         setConfig(defaultConfigFromSchema(ver.configSchema));
         setSecrets({});
+        setServiceSpheres([]);
         setLoadErr(null);
       })
       .catch((e: unknown) => {
@@ -203,6 +204,7 @@ export function CatalogInstall() {
         config,
         secrets: trimmedSecrets,
         rightsSha256: data.rightsSha256,
+        serviceSpheres: data.spheres ? serviceSpheres : undefined,
       });
       navigate(`/modules/${encodeURIComponent(created.name)}`);
     } catch (err: unknown) {
@@ -269,6 +271,32 @@ export function CatalogInstall() {
             disabled={submitting}
             onJsonValidChange={setJsonValid}
           />
+
+          {data.spheres && (
+            <div className="field">
+              <label>Доступные сферы (служебный пропуск)</label>
+              {data.spheresError && <p className="error">Список сфер недоступен: {data.spheresError}</p>}
+              {data.spheres.length === 0 && !data.spheresError && (
+                <p className="note">Сферы не заданы в вахтёре.</p>
+              )}
+              {data.spheres.map((sp) => (
+                <label className="check-row" key={sp.id}>
+                  <input
+                    type="checkbox"
+                    disabled={submitting}
+                    checked={serviceSpheres.includes(sp.id)}
+                    onChange={() =>
+                      setServiceSpheres((prev) =>
+                        prev.includes(sp.id) ? prev.filter((x) => x !== sp.id) : [...prev, sp.id],
+                      )
+                    }
+                  />
+                  {sp.title} (<code>{sp.id}</code>)
+                </label>
+              ))}
+              <p className="note">Можно изменить позже на странице экземпляра. Без выбора пропуск не выдаётся.</p>
+            </div>
+          )}
 
           {data.secrets.map((s) => (
             <div className="field" key={s.key}>

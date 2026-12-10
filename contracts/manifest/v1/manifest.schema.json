@@ -11,7 +11,7 @@
     "version": {"$ref": "#/$defs/semver"},
     "name": {"type": "string", "minLength": 1, "maxLength": 60},
     "summary": {"type": "string", "minLength": 1, "maxLength": 300},
-    "kind": {"enum": ["collector", "storage", "access", "ai", "processing", "scenario", "delivery", "channel", "assistant", "action", "web", "other"]},
+    "kind": {"enum": ["collector", "storage", "ai", "processing", "scenario", "delivery", "channel", "assistant", "action", "web", "other"]},
     "license": {"type": "string", "minLength": 1},
     "image": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._/-]*(:[0-9]+)?(/[a-z0-9._-]+)*(@sha256:[0-9a-f]{64})?$", "description": "Repository; the catalog copy adds @sha256 of the image index."},
     "instances": {"enum": ["one", "many"]},
@@ -25,7 +25,12 @@
             "type": "object",
             "required": ["interface", "methods"],
             "properties": {
-              "interface": {"$ref": "#/$defs/interface"},
+              "interface": {
+                "allOf": [
+                  {"$ref": "#/$defs/interface"},
+                  {"not": {"const": "gate.v1"}}
+                ]
+              },
               "methods": {"type": "array", "items": {"$ref": "#/$defs/method"}, "minItems": 1, "uniqueItems": true}
             },
             "additionalProperties": false
@@ -44,7 +49,12 @@
             "type": "object",
             "required": ["interface"],
             "properties": {
-              "interface": {"$ref": "#/$defs/interface"},
+              "interface": {
+                "allOf": [
+                  {"$ref": "#/$defs/interface"},
+                  {"not": {"const": "gate.v1"}}
+                ]
+              },
               "methods": {"type": "array", "items": {"$ref": "#/$defs/method"}, "minItems": 1, "uniqueItems": true},
               "optional": {"type": "boolean"}
             },
@@ -59,7 +69,10 @@
     "data": {
       "type": "object",
       "required": ["access"],
-      "properties": {"access": {"enum": ["none", "pass", "service"]}},
+      "properties": {
+        "access": {"enum": ["none", "pass", "service"]},
+        "owner": {"type": "boolean"}
+      },
       "additionalProperties": false
     },
     "config": {

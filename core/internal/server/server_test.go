@@ -18,6 +18,7 @@ import (
 
 	"github.com/poznik/alterme/core/internal/auth"
 	"github.com/poznik/alterme/core/internal/catalog"
+	"github.com/poznik/alterme/core/internal/gate"
 	"github.com/poznik/alterme/core/internal/instances"
 	"github.com/poznik/alterme/core/internal/manifest"
 	"github.com/poznik/alterme/core/internal/store"
@@ -489,6 +490,14 @@ func (f *fakeInstancesSvc) UpdateSecrets(_ context.Context, name string, sec map
 	}
 	f.lastSecret = sec
 	return nil
+}
+
+func (f *fakeInstancesSvc) UpdateServiceSpheres(context.Context, string, []string) error {
+	return nil
+}
+
+func (f *fakeInstancesSvc) GateSpheres(context.Context) ([]gate.Sphere, error) {
+	return []gate.Sphere{{ID: "work", Title: "Работа"}}, nil
 }
 
 func (f *fakeInstancesSvc) StartInstance(context.Context, string) error { return nil }
