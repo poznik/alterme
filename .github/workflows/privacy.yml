@@ -17,6 +17,8 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Tests of the check
+        run: python3 -m unittest discover -s tools -p 'test_*.py'
       - name: Denylist, secrets, commit identities
         # Pushes must use the denylist; pull requests from forks get no secrets.
         run: python3 tools/check_private.py --all ${{ github.event_name == 'push' && '--require-denylist' || '' }}

@@ -99,6 +99,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>10.12</td><td>Наборы модулей (<a href="contracts/manifest.md">manifest.md</a>): набор — рецепт установки, а не сущность времени выполнения; одно согласие на весь набор; мастер спрашивает только то, что нельзя угадать, остальное — умолчания, и после него система работает; модули дальше живут сами; официальные наборы проходят приёмку целиком. Появляется в этапе 1.</td></tr>
 <tr><td>10.12</td><td>Ревизия сложности, пункты 2–8: один ИИ-маршрутизатор вместо трёх оркестраторов; файлы — во входящий бакет получателя на сутки, долговременные — на томе владельца и по пропуску (закрыта дыра: статическое право читать чужой бакет); снимок всей установки одним зашифрованным архивом и восстановление на новом сервере; учётки NATS в файле настроек без режима оператора; подписан индекс каталога, а не каждый образ; в контрактах — «минимум этапа 1»; этап 0 делится на 0а и 0б. Оценка железа — в <a href="core.md">core.md</a>.</td></tr>
 <tr><td>10.12</td><td>Вход и оболочка ядра (<a href="core-login.md">core-login.md</a>): SQLite на <code>modernc.org/sqlite</code> со своими миграциями по <code>user_version</code>; пароли — argon2id; сессии — случайный токен в cookie <code>__Host-</code>, в базе его хеш, 14 дней простоя и не больше 90; одноразовый код — в журнале и командой <code>setup-code</code>, новый гасит прежний; пароль снимков — открытый ключ X25519 из argon2id, ядро не хранит ни пароля, ни закрытого ключа и шифрует снимки без человека; данные — <code>/data</code> на томе; самоподписанный сертификат на 825 дней с отпечатком в журнале, только HTTPS; веб на React Router со своим CSS; пауза после неудач по адресу клиента.</td></tr>
+<tr><td>10.12</td><td>Системные компоненты (<a href="core-system.md">core-system.md</a>): свой прокси сокета Docker на Go проверяет пути и тела запросов, ядро трогает только объекты своей установки; прокси — тот же образ, unix-сокет на общем томе; свой тонкий клиент Engine API на типах <code>moby/moby/api</code>; имя установки — префикс всего, одна внутренняя сеть, метки <code>alterme.*</code> с хешем конфигурации, образы по хешу индекса; NATS не от root, файл настроек на отдельном томе, перезагрузка запросом <code>$SYS</code>, JetStream на своём томе, мониторинг выключен; учётки <code>core</code> и <code>core-sys</code>, seed в SQLite; Postgres <code>pgvector:pg18</code>, пароль файлом, поднят всегда; надзор — <code>unless-stopped</code> плюс сверка ядра по событиям и раз в 30 с; журнал сбоев в SQLite и в «Здоровье».</td></tr>
 </table></div>
 
 <h2>Структура</h2>
@@ -181,6 +182,16 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>37 <span class="tag ok">решён</span></td><td><b>Данные и сертификат.</b> том <code>/data</code>, самоподписанный на 825 дней — <a href="core-login.md">core-login.md</a>.</td></tr>
 <tr><td>38 <span class="tag ok">решён</span></td><td><b>Оболочка веба.</b> React Router и свой CSS — <a href="core-login.md">core-login.md</a>.</td></tr>
 <tr><td>39 <span class="tag ok">решён</span></td><td><b>Защита от перебора.</b> пауза по адресу клиента — <a href="core-login.md">core-login.md</a>.</td></tr>
+<tr><td>40 <span class="tag ok">решён</span></td><td><b>Прокси сокета Docker.</b> свой на Go с проверкой тел запросов — <a href="core-system.md">core-system.md</a>.</td></tr>
+<tr><td>41 <span class="tag ok">решён</span></td><td><b>Запуск прокси и связь.</b> тот же образ, unix-сокет на общем томе — <a href="core-system.md">core-system.md</a>.</td></tr>
+<tr><td>42 <span class="tag ok">решён</span></td><td><b>Клиент Docker.</b> свой тонкий на типах <code>moby/moby/api</code> — <a href="core-system.md">core-system.md</a>.</td></tr>
+<tr><td>43 <span class="tag ok">решён</span></td><td><b>Имена, сеть, метки, образы.</b> префикс установки, внутренняя сеть, хеш индекса — <a href="core-system.md">core-system.md</a>.</td></tr>
+<tr><td>44 <span class="tag ok">решён</span></td><td><b>NATS.</b> файл настроек на томе, перезагрузка запросом <code>$SYS</code> — <a href="core-system.md">core-system.md</a>.</td></tr>
+<tr><td>45 <span class="tag ok">решён</span></td><td><b>Учётки nkey.</b> <code>core</code> и <code>core-sys</code>, seed в SQLite — <a href="core-system.md">core-system.md</a>.</td></tr>
+<tr><td>46 <span class="tag ok">решён</span></td><td><b>Postgres.</b> <code>pgvector:pg18</code>, пароль файлом, поднят всегда — <a href="core-system.md">core-system.md</a>.</td></tr>
+<tr><td>47 <span class="tag ok">решён</span></td><td><b>Надзор.</b> политика Docker и сверка ядра по событиям и таймеру — <a href="core-system.md">core-system.md</a>.</td></tr>
+<tr><td>48 <span class="tag ok">решён</span></td><td><b>Журнал и «Здоровье».</b> таблица событий, опрос API — <a href="core-system.md">core-system.md</a>.</td></tr>
+<tr><td>49 <span class="tag ok">решён</span></td><td><b>Тесты.</b> юнит, интеграционные с Docker, дым с <code>docker kill</code> — <a href="core-system.md">core-system.md</a>.</td></tr>
 <tr><td>7 <span class="tag ok">решён</span></td><td><b>СУБД.</b> Postgres, см. решения.</td></tr>
 </table></div>
 
@@ -191,7 +202,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>3 <span class="tag ok">готово</span></td><td><b>Ядро и стек</b> — <a href="core.md">core.md</a>. Язык ядра, SDK модулей, установщик, веб-интерфейс.</td></tr>
 <tr><td>4 <span class="tag ok">готово</span></td><td><b>Переезд из secondme</b> — <a href="migration.md">migration.md</a>. Данные lake и знаний, порядок переключения.</td></tr>
 <tr><td>5 <span class="tag ok">готово</span></td><td><b>Ревизия сложности и оценка железа</b> — развилки 24–31, <a href="core.md">core.md</a>.</td></tr>
-<tr><td>6 <span class="tag open">идёт</span></td><td><b>Этап 0а: платформа для своих</b> — <a href="plan-stage0.md">plan-stage0.md</a>. Шаг 1 готов; шаг 2 — вход и оболочка, <a href="core-login.md">core-login.md</a>.</td></tr>
+<tr><td>6 <span class="tag open">идёт</span></td><td><b>Этап 0а: платформа для своих</b> — <a href="plan-stage0.md">plan-stage0.md</a>. Шаги 1–2 готовы (вход и оболочка — <a href="core-login.md">core-login.md</a>); шаг 3 — системные компоненты, <a href="core-system.md">core-system.md</a>.</td></tr>
 </table></div>
 
 <h2>Из secondme</h2>

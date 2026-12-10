@@ -3,6 +3,8 @@ import {
   ApiError,
   errorMessage,
   fetchSession,
+  parseComponentEvent,
+  parseComponentStatus,
   parseCoreInfo,
   parseSession,
   request,
@@ -86,5 +88,34 @@ describe("request", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
     const err = await request("GET", "/api/core").catch((e: unknown) => e);
     expect(errorMessage(err)).toMatch(/не отвечает/);
+  });
+});
+
+describe("components", () => {
+  it("parses a status and maps checked_at", () => {
+    expect(
+      parseComponentStatus({
+        name: "nats",
+        state: "running",
+        health: "healthy",
+        since: "2026-12-10T12:00:00Z",
+        checked_at: "2026-12-10T12:01:00Z",
+      }),
+    ).toEqual({
+      name: "nats",
+      state: "running",
+      health: "healthy",
+      since: "2026-12-10T12:00:00Z",
+      checkedAt: "2026-12-10T12:01:00Z",
+    });
+    expect(parseComponentStatus({ name: "nats", state: "running" })).toBeNull();
+    expect(parseComponentStatus({ name: "nats", state: "running", health: "ok", since: 5 })).toBeNull();
+  });
+
+  it("parses an event with and without exit code", () => {
+    const base = { id: 1, at: "2026-12-10T12:00:00Z", component: "nats", kind: "exited", message: "" };
+    expect(parseComponentEvent({ ...base, exit_code: 137 })).toEqual({ ...base, exitCode: 137 });
+    expect(parseComponentEvent(base)).toEqual(base);
+    expect(parseComponentEvent({ ...base, id: "1" })).toBeNull();
   });
 });
