@@ -50,11 +50,19 @@ def load_denylist() -> list[re.Pattern] | None:
         if not path.is_file():
             return None
         text = path.read_text(encoding="utf-8")
-    rules = []
+    rules, broken = [], []
     for line in text.splitlines():
         line = line.strip()
         if line and not line.startswith("#"):
-            rules.append(re.compile(line, re.I))
+            try:
+                rules.append(re.compile(line, re.I))
+            except re.error:
+                broken.append(len(rules) + len(broken) + 1)
+    if broken:
+        # Never print the rule itself: it is personal data.
+        sys.exit(f"Стоп-список: правила {broken} не компилируются. Проверьте кодировку UTF-8.")
+    if "�" in text or re.search(r"\?{2,}", text):
+        sys.exit("Стоп-список похож на испорченный кодировкой: вместо букв знаки вопроса.")
     return rules
 
 
