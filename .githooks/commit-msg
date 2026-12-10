@@ -1,0 +1,4 @@
+#!/bin/sh
+# Commit messages are public too. See AGENTS.md.
+PY=$(command -v python || command -v python3)
+"$PY" tools/check_private.py --message "$1" --require-denylist

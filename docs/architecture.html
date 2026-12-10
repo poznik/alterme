@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AlterMe: архитектура</title>
+<style>
+:root{
+  --bg:#f7f7f5;--card:#fff;--ink:#1d1d1f;--mute:#6b6b70;--line:#dcdcd8;
+  --core:#2f5bd3;--core-bg:#e8eefc;--bus:#7a5af5;--bus-bg:#efeafe;
+  --mod:#1f8a5b;--mod-bg:#e5f5ec;--ok:#1f8a5b;--open:#b26a00;--open-bg:#fff3df;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#161618;--card:#1f1f22;--ink:#ececee;--mute:#9a9aa2;--line:#34343a;
+  --core:#8aa8ff;--core-bg:#1c2540;--bus:#b4a0ff;--bus-bg:#272040;
+  --mod:#5fd39c;--mod-bg:#16302a;--ok:#5fd39c;--open:#f0b454;--open-bg:#3a2c12;}}
+:root[data-theme="dark"]{
+  --bg:#161618;--card:#1f1f22;--ink:#ececee;--mute:#9a9aa2;--line:#34343a;
+  --core:#8aa8ff;--core-bg:#1c2540;--bus:#b4a0ff;--bus-bg:#272040;
+  --mod:#5fd39c;--mod-bg:#16302a;--ok:#5fd39c;--open:#f0b454;--open-bg:#3a2c12;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:980px;margin:0 auto;padding:24px 16px 48px}
+h1{font-size:26px;margin:0 0 2px}
+h2{font-size:18px;margin:32px 0 10px}
+.sub{color:var(--mute);margin:0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+table{width:100%;border-collapse:collapse}
+td,th{text-align:left;vertical-align:top;padding:7px 8px;border-top:1px solid var(--line)}
+th{font-size:12px;color:var(--mute);font-weight:600;border-top:0}
+td:first-child{white-space:nowrap;color:var(--mute);width:1%}
+.tag{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;border-radius:99px}
+.ok{color:var(--ok);background:var(--mod-bg)}
+.open{color:var(--open);background:var(--open-bg)}
+/* схема */
+.diagram{display:grid;gap:10px}
+.layer{border-radius:10px;padding:10px 12px;border:1.5px solid}
+.layer>b{display:block;font-size:13px;margin-bottom:6px}
+.core{border-color:var(--core);background:var(--core-bg)}
+.core>b{color:var(--core)}
+.bus{border-color:var(--bus);background:var(--bus-bg);text-align:center}
+.bus>b{color:var(--bus);margin:0}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:3px 8px;font-size:13px}
+.mods{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
+.mods .layer{border-color:var(--mod);background:var(--mod-bg)}
+.mods .layer>b{color:var(--mod)}
+.mods .chip{display:block;margin-top:4px}
+.chip.s1{border:2px solid var(--mod);font-weight:600}
+.chip.s2{border:2px dashed var(--mod)}
+.mods .layer{padding-bottom:12px}
+.note{font-size:13px;color:var(--mute);margin:6px 0 0}
+.flow{display:flex;flex-wrap:wrap;align-items:center;gap:4px;font-size:13px}
+.flow span{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:3px 8px}
+.flow i{color:var(--mute);font-style:normal}
+dl{margin:0;display:grid;grid-template-columns:max-content 1fr;gap:6px 14px}
+dt{font-weight:600}dd{margin:0}
+@media (max-width:560px){dl{grid-template-columns:1fr}dd{margin-bottom:6px}}
+.rec{color:var(--mute);font-size:13px}
+</style>
+</head>
+<body>
+<main>
+<h1>AlterMe — архитектура</h1>
+<p class="sub">Личный помощник, self-hosted. Переработка secondme. Документ живой, обновлён 10.12.2026.</p>
+
+<h2>Принятые решения</h2>
+<div class="card"><table>
+<tr><th>Дата</th><th>Решение</th></tr>
+<tr><td>10.12</td><td>Self-hosted: одна установка на одного человека или семью. Многопользовательский сервис не делаем.</td></tr>
+<tr><td>10.12</td><td>Стек выбираем свободно, после модульной схемы.</td></tr>
+<tr><td>10.12</td><td>Ядро не содержит бизнес-логики: устанавливает, запускает, настраивает и наблюдает модули. Вся функциональность — в модулях.</td></tr>
+<tr><td>10.12</td><td>Установка одной командой: ядро разворачивается, даёт ссылку; оператор регистрируется, видит документацию и каталог, ставит модули из веб-интерфейса.</td></tr>
+<tr><td>10.12</td><td>Модуль можно поставить несколько раз (например, два аккаунта Telegram).</td></tr>
+<tr><td>10.12</td><td>Отказ одного модуля не ломает систему.</td></tr>
+<tr><td>10.12</td><td>Модуль — контейнер (OCI-образ + манифест). Ядро управляет Docker через прокси сокета с урезанным API.</td></tr>
+<tr><td>10.12</td><td>Модули общаются только через NATS JetStream: события — потоки с подтверждением, запросы — request/reply по адресу интерфейса, файлы — хранилище объектов шины. Ядро выдаёт каждому экземпляру учётку только на адреса из манифеста. HTTP — только веб-страницы модулей через ядро. Шина — системный контейнер рядом с ядром.</td></tr>
+<tr><td>10.12</td><td>Доступ: вахтёр по месту и участникам выдаёт короткоживущий подписанный пропуск, каждый модуль с данными или действиями проверяет его сам (общая библиотека, общие канарейки). Модель пропуска не видит; бот просит пропуск только для своих мест. Инструменты модели объявляются в манифестах. Производное наследует сферы источников.</td></tr>
+<tr><td>10.12</td><td>Хранение — два модуля без LLM: сырьё (<code>raw.v1</code>, с реестром источников) и знания (<code>knowledge.v1</code>, примитивы дерева, людей и записей). Обработка — отдельные модули-производители. Своё состояние каждый модуль держит у себя; общей базы, куда пишут все, нет.</td></tr>
+<tr><td>10.12</td><td>СУБД — Postgres, системный компонент рядом с шиной. Модуль просит базу в манифесте, ядро создаёт ему отдельную базу и роль; чужая база недоступна. Мелким модулям база не обязательна. Бэкап баз и томов — ядро.</td></tr>
+<tr><td>10.12</td><td>v1 управляет контейнерами одного сервера. Модули не делят папки и не ходят на localhost — только шина, её хранилище объектов и своя база. Внешний агент — экземпляр без контейнера на маке, ПК или телефоне с учёткой шины от ядра и пульсом. Второй управляемый сервер — позже; кластеров не делаем.</td></tr>
+<tr><td>10.12</td><td>Одна песочница для всех модулей: не root, файловая система только на чтение, без лишних прав, интернет — только по манифесту. При установке — экран прав. Официальный каталог — публичный репозиторий с подписанными образами, закреплёнными по хешу; чужие каталоги и образы — по ссылке с пометкой «не проверен». Разработка модуля — через внешнего агента.</td></tr>
+<tr><td>10.12</td><td>Помощник отдельно от канала: канал — транспорт (сообщения, кнопки, темы, закрепы, голос), помощник — разговор (персона, память, инструменты). Личный и семейный помощники — два экземпляра одного модуля.</td></tr>
+<tr><td>10.12</td><td>Первой человеку пишет только Выдача. Сценарии предлагают сообщения с громкостью и сферой; места, тишину, бюджеты, склейку повторов и звук решает Выдача.</td></tr>
+<tr><td>10.12</td><td>Общее вместо личного: личные сценарии — настройки общих модулей (сообщение по кнопке, наблюдение по условию, отчёт по шаблону, персона).</td></tr>
+<tr><td>10.12</td><td>Протоколы прежде продуктов: общие IMAP, CalDAV, CardDAV — основа; Exchange, Jira, корпоративные мессенджеры — отдельные модули.</td></tr>
+<tr><td>10.12</td><td>Порядок сборки: этап 0 — платформа (ставится одной командой, пробный модуль из каталога); этап 1 — минимальный цикл на общих модулях (можно поставить постороннему); этап 2 — паритет с secondme и перенос данных (secondme выключается); этап 3 — остальное. secondme работает до паритета.</td></tr>
+</table></div>
+
+<h2>Структура</h2>
+<div class="diagram">
+  <div class="layer core"><b>Ядро · управление</b>
+    <div class="chips">
+      <span class="chip">Установщик</span><span class="chip">Жизненный цикл модулей</span>
+      <span class="chip">Каталог</span><span class="chip">Настройки и секреты</span>
+      <span class="chip">Здоровье</span><span class="chip">Вход и пользователи</span>
+      <span class="chip">Веб-интерфейс</span><span class="chip">Документация</span>
+    </div>
+  </div>
+  <div class="layer bus"><b>Системные компоненты: шина NATS JetStream (события · запросы · файлы) · Postgres по требованию</b></div>
+  <div class="mods">
+    <div class="layer"><b>Сборщики</b><span class="chip s1">Telegram ×N</span><span class="chip s1">Почта IMAP</span><span class="chip s1">Календари CalDAV</span><span class="chip s2">Почта Exchange</span><span class="chip s2">MAX ×N</span><span class="chip">Контакты CardDAV</span><span class="chip">Jira, Confluence</span><span class="chip">Корпоративный мессенджер</span><span class="chip">Записи встреч · агент</span></div>
+    <div class="layer"><b>Хранение</b><span class="chip s1">Сырьё + реестр источников</span><span class="chip s1">Знания: дерево, люди, записи</span></div>
+    <div class="layer"><b>Доступ</b><span class="chip s1">Вахтёр: люди, места, пропуска</span></div>
+    <div class="layer"><b>ИИ-сервисы</b><span class="chip s1">LLM-оркестратор</span><span class="chip s1">DeepSeek</span><span class="chip s1">Claude</span><span class="chip s2">Речь → текст</span><span class="chip">ChatGPT</span><span class="chip">Эмбеддинги</span></div>
+    <div class="layer"><b>Обработка</b><span class="chip s1">Разметка источников</span><span class="chip s1">Построитель знаний</span><span class="chip s2">Обязательства</span><span class="chip s2">Внимание: уровни, дообучение</span><span class="chip">Итоги встреч</span><span class="chip">Чтение фото</span></div>
+    <div class="layer"><b>Сценарии</b><span class="chip s1">Сводки</span><span class="chip s2">Оповещения</span><span class="chip s2">Задачи и поручения</span><span class="chip">Лента новостей</span><span class="chip">Покупки</span><span class="chip">Документы</span><span class="chip">Повестка 1-1</span><span class="chip">Отчёт по шаблону</span><span class="chip">Наблюдение по условию</span></div>
+    <div class="layer"><b>Выдача и каналы</b><span class="chip s1">Выдача</span><span class="chip s1">Канал Telegram</span><span class="chip">Канал MAX</span><span class="chip">Веб-чат</span></div>
+    <div class="layer"><b>Помощники</b><span class="chip s1">Помощник ×N: персона, места, сферы</span></div>
+    <div class="layer"><b>Действия</b><span class="chip s2">Запись в календарь</span><span class="chip">Переговорки</span><span class="chip">Сообщение по кнопке</span></div>
+    <div class="layer"><b>Веб</b><span class="chip s1">Атлас</span></div>
+  </div>
+</div>
+<p class="note">Этапы: <span class="chip s1">1 · минимальный цикл</span> <span class="chip s2">2 · паритет с secondme</span> <span class="chip">3 · потом</span>. Путь данных:</p>
+<div class="flow">
+  <span>Сборщик</span><i>→</i><span>Сырьё</span><i>→</i><span>Обработка</span><i>→</i><span>Знания</span><i>→</i><span>Сценарии</span><i>→</i><span>Выдача</span><i>→</i><span>Канал</span><i>⇄</i><span>Помощник</span><i>→</i><span>Инструменты модулей (по пропуску)</span>
+</div>
+
+<h2>Понятия</h2>
+<div class="card"><dl>
+<dt>Ядро</dt><dd>Управляющая часть. Не стоит на пути данных: если ядро остановлено, модули продолжают работать.</dd>
+<dt>Модуль</dt><dd>Пакет из каталога: образ + манифест. Сам по себе ничего не делает.</dd>
+<dt>Экземпляр</dt><dd>Установленная и настроенная копия модуля со своими настройками, секретами и данными. У одного модуля их может быть несколько. Экземпляр может быть внешним агентом на другом устройстве.</dd>
+<dt>Интерфейс</dt><dd>Версионированный контракт, например <code>collector.v1</code>, <code>llm.v1</code>. Модули зависят от интерфейсов, а не друг от друга, поэтому реализацию можно заменить.</dd>
+<dt>Сфера</dt><dd>Метка у каждой записи: работа, личное, семья. Границы доступа строятся по сферам.</dd>
+<dt>Место</dt><dd>Где идёт разговор: личка, группа, тема. Видят его определённые люди, поэтому место видит только то, что доступно всем его участникам.</dd>
+<dt>Пропуск</dt><dd>Подписанный вахтёром короткоживущий документ: кто, в каком месте, какие сферы, какие действия. Без него данные не выдаются.</dd>
+<dt>Манифест</dt><dd>Что модуль даёт и требует, схема настроек (из неё ядро рисует форму), секреты, права, данные для бэкапа, проверка здоровья, свои веб-страницы.</dd>
+</dl></div>
+
+<h2>Развилки</h2>
+<div class="card"><table>
+<tr><th>#</th><th>Вопрос и рекомендация</th></tr>
+<tr><td>1 <span class="tag ok">решён</span></td><td><b>Модуль = контейнер.</b> См. решения.</td></tr>
+<tr><td>2 <span class="tag ok">решён</span></td><td><b>Как модули общаются.</b> NATS JetStream, см. решения.</td></tr>
+<tr><td>3 <span class="tag ok">решён</span></td><td><b>Вахтёр и доступ к данным.</b> Пропуск, см. решения.</td></tr>
+<tr><td>4 <span class="tag ok">решён</span></td><td><b>Устройство хранения.</b> Два модуля, см. решения.</td></tr>
+<tr><td>5 <span class="tag ok">решён</span></td><td><b>Один сервер или несколько.</b> Один сервер + внешние агенты, см. решения.</td></tr>
+<tr><td>6 <span class="tag ok">решён</span></td><td><b>Каталог и доверие к модулям.</b> Песочница, см. решения.</td></tr>
+<tr><td>8–11 <span class="tag ok">решены</span></td><td><b>Помощник и канал · Выдача · Общее вместо личного · Протоколы.</b> См. решения.</td></tr>
+<tr><td>12 <span class="tag ok">решён</span></td><td><b>Порядок сборки.</b> Этапы 0–3, см. решения и схему.</td></tr>
+<tr><td>7 <span class="tag ok">решён</span></td><td><b>СУБД.</b> Postgres, см. решения.</td></tr>
+</table></div>
+
+<h2>Дальше</h2>
+<div class="card"><table>
+<tr><td>1 <span class="tag ok">готово</span></td><td><b>Карта модулей по функциям.</b> Схема и этапы выше.</td></tr>
+<tr><td>2</td><td><b>Контракты</b>, подробно — в <code>docs/contracts/</code>. По порядку: конверт сообщения шины и адреса; манифест; пропуск; <code>raw.v1</code>; <code>knowledge.v1</code>; <code>llm.v1</code>; инструменты модели; выдача и канал.</td></tr>
+<tr><td>3</td><td><b>Ядро и стек.</b> Язык ядра, SDK модулей, установщик, веб-интерфейс.</td></tr>
+<tr><td>4</td><td><b>Переезд из secondme.</b> Данные lake и знаний, порядок переключения.</td></tr>
+</table></div>
+
+<h2>Из secondme</h2>
+<div class="card"><table>
+<tr><td><span class="tag ok">берём</span></td><td>Сферы у каждой записи; граница доступа в коде вахтёра; один движок помощников + персоны в настройках; сырьё отдельно от знаний; реестр источников «читать / не собирать»; LLM через общий шлюз; внешние действия только по кнопке человека.</td></tr>
+<tr><td><span class="tag open">не берём</span></td><td>Плоский пакет модулей с перекрёстными импортами; таблицы в 17 файлах без миграций; одна база на всех без владельца; планировщик цепочкой условий; личные имена и id в коде.</td></tr>
+</table></div>
+</main>
+</body>
+</html>

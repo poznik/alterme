@@ -1,0 +1,21 @@
+# Secrets and local data never go to git
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+*.session
+*.db
+*.sqlite
+
+# Local-only owner context
+local/
+
+# Tooling
+__pycache__/
+.venv/
+node_modules/
+.DS_Store
+.idea/
+.vscode/

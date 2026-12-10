@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Guard against publishing private data in this public repository.
+
+Checks text against two rule sets:
+  * built-in secret patterns (keys, tokens, private keys);
+  * the owner's denylist (names, companies, domains). The denylist lives outside
+    the repository because it contains the very words it protects.
+
+Findings report file, line and rule number only, never the matched text: CI logs of
+a public repository are public too.
+
+Modes:
+  --staged            files staged for commit, plus the commit identity (pre-commit hook)
+  --message FILE      a commit message file (commit-msg hook)
+  --all               every tracked file, every commit message and author (CI)
+Denylist source, first found wins: $ALTERME_DENYLIST (content),
+$ALTERME_DENYLIST_FILE (path), ~/.config/alterme/denylist.txt.
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+SECRET_RULES = [
+    ("private key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    ("aws access key", r"\bAKIA[0-9A-Z]{16}\b"),
+    ("github token", r"\bgh[pousr]_[A-Za-z0-9]{36,}\b"),
+    ("openai/anthropic/deepseek key", r"\bsk-(?:ant-)?[A-Za-z0-9_-]{20,}"),
+    ("slack token", r"\bxox[baprs]-[A-Za-z0-9-]{10,}"),
+    ("telegram bot token", r"\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b"),
+    ("google api key", r"\bAIza[0-9A-Za-z_-]{35}\b"),
+    ("password assignment", r"(?i)\b(?:password|passwd|pwd)\s*[:=]\s*['\"][^'\"\s]{6,}['\"]"),
+]
+NOREPLY = re.compile(r"(@users\.noreply\.github\.com|^noreply@github\.com)$", re.I)
+SELF = "tools/check_private.py"  # contains secret patterns by design
+
+
+def git(*args: str) -> bytes:
+    return subprocess.run(["git", *args], check=True, capture_output=True).stdout
+
+
+def load_denylist() -> list[re.Pattern] | None:
+    text = os.environ.get("ALTERME_DENYLIST")
+    if not text:
+        path = os.environ.get("ALTERME_DENYLIST_FILE") or Path.home() / ".config/alterme/denylist.txt"
+        path = Path(path)
+        if not path.is_file():
+            return None
+        text = path.read_text(encoding="utf-8")
+    rules = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            rules.append(re.compile(line, re.I))
+    return rules
+
+
+def scan(name: str, data: bytes, deny: list[re.Pattern]) -> list[str]:
+    if b"\0" in data[:8192]:
+        return []  # binary
+    text = data.decode("utf-8", errors="replace")
+    found = []
+    for no, line in enumerate(text.splitlines(), 1):
+        if name != SELF:
+            for rule, pattern in SECRET_RULES:
+                if re.search(pattern, line):
+                    found.append(f"{name}:{no}: секрет ({rule})")
+        for i, rx in enumerate(deny, 1):
+            if rx.search(line):
+                found.append(f"{name}:{no}: стоп-список, правило {i}")
+    return found
+
+
+def main() -> int:
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    ap = argparse.ArgumentParser()
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--staged", action="store_true")
+    mode.add_argument("--message")
+    mode.add_argument("--all", action="store_true")
+    ap.add_argument("--require-denylist", action="store_true")
+    a = ap.parse_args()
+
+    deny = load_denylist()
+    if deny is None:
+        if a.require_denylist:
+            print("Нет стоп-списка: задайте ALTERME_DENYLIST_FILE или создайте "
+                  "~/.config/alterme/denylist.txt (см. AGENTS.md).", file=sys.stderr)
+            return 1
+        print("Предупреждение: стоп-список не задан, проверяются только секреты.", file=sys.stderr)
+        deny = []
+
+    found: list[str] = []
+    if a.message:
+        found += scan("сообщение коммита", Path(a.message).read_bytes(), deny)
+    elif a.staged:
+        email = git("config", "user.email").decode().strip()
+        if not NOREPLY.search(email):
+            found.append("user.email: нужен адрес …@users.noreply.github.com (см. AGENTS.md)")
+        names = git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z").decode().split("\0")
+        for name in filter(None, names):
+            found += scan(name, name.encode(), deny)
+            found += scan(name, git("show", f":{name}"), deny)
+    else:
+        for name in filter(None, git("ls-files", "-z").decode().split("\0")):
+            found += scan(name, name.encode(), deny)
+            found += scan(name, Path(name).read_bytes(), deny)
+        log = git("log", "--format=%H%x00%ae%x00%ce%x00%B%x01").decode("utf-8", errors="replace")
+        for entry in filter(None, (e.strip() for e in log.split("\x01"))):
+            sha, author, committer, body = entry.split("\0", 3)
+            for email in {author, committer}:
+                if not NOREPLY.search(email):
+                    found.append(f"коммит {sha[:10]}: адрес автора или коммитера не noreply")
+            found += scan(f"коммит {sha[:10]}", body.encode(), deny)
+
+    for line in found:
+        print(line, file=sys.stderr)
+    if found:
+        print(f"Найдено: {len(found)}. Публикация остановлена.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
