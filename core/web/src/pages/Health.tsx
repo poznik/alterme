@@ -22,6 +22,7 @@ const componentNames: Record<string, string> = {
   docker: "Docker",
   nats: "Шина NATS",
   postgres: "Postgres",
+  gate: "Вахтёр",
 };
 
 const stateLabels: Record<string, { text: string; tone: string }> = {
@@ -54,6 +55,9 @@ const kindLabels: Record<string, string> = {
   removed: "удалён",
   silent: "нет пульса",
   config_applied: "применены настройки",
+  canary_ok: "канарейка: чисто",
+  canary_leak: "канарейка: утечка данных",
+  canary_silent: "канарейка: модуль молчит",
 };
 
 const badKinds = new Set([
@@ -66,6 +70,8 @@ const badKinds = new Set([
   "unavailable",
   "install_failed",
   "silent",
+  "canary_leak",
+  "canary_silent",
 ]);
 
 function componentName(name: string): string {
@@ -116,6 +122,49 @@ function StateTag({ state }: { state: string }) {
   return <span className={"tag " + label.tone}>{label.text}</span>;
 }
 
+function GateFacts({ details }: { details: Record<string, unknown> }) {
+  const kid = typeof details.kid === "string" ? details.kid : "";
+  const issued = typeof details.issued_24h === "number" ? details.issued_24h : 0;
+  const denied = typeof details.denied_24h === "number" ? details.denied_24h : 0;
+  const canary =
+    typeof details.canary === "object" && details.canary !== null
+      ? (details.canary as { status?: unknown; at?: unknown; message?: unknown })
+      : null;
+  const cStatus = typeof canary?.status === "string" ? canary.status : "idle";
+  const cMsg = typeof canary?.message === "string" ? canary.message : "";
+  const tone = cStatus === "ok" ? "ok" : cStatus === "leak" ? "bad" : cStatus === "silent" ? "warn" : "";
+  const label =
+    cStatus === "ok"
+      ? "чисто"
+      : cStatus === "leak"
+        ? "утечка"
+        : cStatus === "silent"
+          ? "молчит"
+          : "нечего проверять";
+
+  return (
+    <>
+      {kid && (
+        <>
+          <dt>Ключ</dt>
+          <dd>
+            <code>{kid}</code>
+          </dd>
+        </>
+      )}
+      <dt>За сутки</dt>
+      <dd>
+        выдано {issued}, отказов {denied}
+      </dd>
+      <dt>Канарейка</dt>
+      <dd>
+        <span className={"tag " + tone}>{label}</span>
+        {cMsg && cStatus !== "idle" && <span className="mute"> · {cMsg}</span>}
+      </dd>
+    </>
+  );
+}
+
 function ComponentCard({ c }: { c: ComponentStatus }) {
   return (
     <section className="card component">
@@ -147,6 +196,7 @@ function ComponentCard({ c }: { c: ComponentStatus }) {
             </dd>
           </>
         )}
+        {c.name === "gate" && c.details && <GateFacts details={c.details} />}
       </dl>
       {c.message && <p className="note">{c.message}</p>}
     </section>

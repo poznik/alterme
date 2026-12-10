@@ -1,12 +1,14 @@
 """Pass checks without the bus: every canary as a function call, and the key cache."""
 
+import json
 import time
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from alterme import Denied, Unavailable, ulid
-from alterme.passes import KeyCache, PassVerifier, parse_jwks
+from alterme.passes import IssuedPass, KeyCache, PassVerifier, parse_jwks
 from alterme.testing.gate import Gate
 
 SOURCE = "assistant-home"
@@ -75,6 +77,7 @@ BAD = {
     "bearer": lambda g: g.sign(claims(g, bearer="thief")),
     "member without place": lambda g: g.sign(claims(g, place=None)),
     "service with place": lambda g: tampered(g, "kind", "service"),
+    "canary with place": lambda g: tampered(g, "kind", "canary"),
     "read not a list": lambda g: tampered(g, "read", "family"),
     "no jti": lambda g: g.sign({k: v for k, v in claims(g).items() if k != "jti"}),
 }
@@ -162,3 +165,73 @@ def test_jwks_skips_foreign_keys(gate):
     jwks["keys"].append({"kty": "RSA", "kid": "r", "n": "x", "e": "AQAB"})
     jwks["keys"].append({"kty": "OKP", "crv": "Ed25519", "kid": "enc", "x": "AA", "use": "enc"})
     assert set(parse_jwks(jwks)) == {gate.kid}
+
+
+async def test_canary_pass_and_service_cache(gate):
+    tok = gate.issue(kind="canary", sub="gate", place=None, bearer="gate", read=["family"])
+    p = await verifier(gate).verify(tok, "gate")
+    assert p.kind == "canary"
+    assert p.place is None
+    assert p.read == {"family"}
+
+    clock = Clock()
+    clock.now = 1000.0
+    calls = 0
+
+    async def rpc_call(iface: str, method: str, body: object):
+        nonlocal calls
+        calls += 1
+        assert iface == "gate.v1"
+        if method == "pass.issue":
+            return {"pass": "tok-m", "exp": 1300, "read": ["family"], "write": [], "acts": []}
+        assert method == "pass.service"
+        return {
+            "pass": f"tok-s-{calls}",
+            "exp": int(clock.now) + 300,
+            "read": ["work"],
+            "write": ["work"],
+            "acts": [],
+        }
+
+    v = PassVerifier(KeyCache(lambda: _jwks_from_gate(gate)), clock=clock, rpc_call=rpc_call)
+    issued = await v.issue("pl_test", "m_alice")
+    assert isinstance(issued, IssuedPass) and issued.token == "tok-m"
+
+    s1 = await v.service()
+    s2 = await v.service()
+    assert s1.token == s2.token == "tok-s-2"
+    clock.now += 271  # within 30 s of expiry -> refreshes
+    s3 = await v.service()
+    assert s3.token == "tok-s-3"
+
+
+async def _jwks_from_gate(gate: Gate):
+    return parse_jwks(gate.jwks())
+
+
+async def test_go_signed_sample_passes():
+    sample_path = (
+        Path(__file__).resolve().parents[3]
+        / "core"
+        / "internal"
+        / "gate"
+        / "testdata"
+        / "sample.json"
+    )
+    if not sample_path.is_file():
+        pytest.skip("go gate sample not present outside the repository")
+    sample = json.loads(sample_path.read_text(encoding="utf-8"))
+
+    async def fetch():
+        return parse_jwks(sample["jwks"])
+
+    v = PassVerifier(KeyCache(fetch), clock=lambda: float(sample["now"]))
+    pm = await v.verify(".".join(sample["member"]), "assistant")
+    assert pm.kind == "member" and pm.sub == "m_alice" and pm.place == "pl_family-group"
+    assert pm.read == {"family"} and pm.acts == {"calendar.write"}
+
+    ps = await v.verify(".".join(sample["service"]), "summary")
+    assert ps.kind == "service" and ps.place is None and ps.read == {"work"}
+
+    pc = await v.verify(".".join(sample["canary"]), "gate")
+    assert pc.kind == "canary" and pc.place is None and pc.read == {"family"}

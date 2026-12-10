@@ -9,9 +9,11 @@ tag=${1:?image tag}
 build=${2:-}
 i=alterme-accept
 port=${ACCEPT_PORT:-8444}
+ui_port=${ACCEPT_UI_PORT:-$((port + 1))}
 reg_port=${ACCEPT_REGISTRY_PORT:-5050}
 reg_name=alterme-accept-reg
 base=https://localhost:$port
+ui_base=https://localhost:$ui_port
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
 tmpdir=$(mktemp -d)
@@ -34,6 +36,7 @@ docker rm -f "$reg_name" >/dev/null 2>&1 || true
 fail() {
   echo "FAIL: $*"
   echo "--- core log"; docker logs "$i-core" 2>&1 | tail -40 || true
+  echo "--- gate log"; docker logs "$i-gate" 2>&1 | tail -30 || true
   echo "--- probe-a log"; docker logs "$i-mod-probe-a" 2>&1 | tail -30 || true
   echo "--- probe-b log"; docker logs "$i-mod-probe-b" 2>&1 | tail -30 || true
   exit 1
@@ -112,7 +115,7 @@ docker run --rm -i -v "$i-core:/data" python:3.12-slim sh -c \
   'cat >/data/catalog-index.json && chown 65532:65532 /data /data/catalog-index.json && chmod 0644 /data/catalog-index.json' \
   < "$tmpdir/index.json"
 
-ALTERME_CORE_FLAGS="--catalog file:///data/catalog-index.json" "$here/dev-up.sh" "$tag" "$i" "$port"
+ALTERME_CORE_FLAGS="--catalog file:///data/catalog-index.json" "$here/dev-up.sh" "$tag" "$i" "$port" "$ui_port"
 wait_for 30 curl -ksf "$base/api/health" || fail "core did not answer"
 
 code=$(docker exec "$i-core" /alterme-core setup-code)
@@ -124,12 +127,28 @@ status=$(curl -ks -c "$jar" -o /dev/null -w '%{http_code}' -X POST "$base/api/se
 api() { curl -ksf -b "$jar" "$base$1"; }
 api_post() { curl -ks -b "$jar" -H 'Content-Type: application/json' -X "$1" -d "$2" "$base$3"; }
 
-# Wait for NATS and Postgres before installing instances.
+# Wait for NATS, Postgres and Gate before installing instances.
 component_ready() {
   api /api/components | tr '{' '\n' | grep "\"name\":\"$1\"" | grep '"state":"running"' | grep -q '"health":"healthy"'
 }
 wait_for 180 component_ready nats || fail "NATS not healthy"
 wait_for 180 component_ready postgres || fail "Postgres not healthy"
+wait_for 120 component_ready gate || fail "Gate not healthy: $(api /api/components || true)"
+
+# Check the UI proxy (:ui_port) with and without session.
+[ "$(curl -ks -o /dev/null -w '%{http_code}' "$ui_base/ui/gate/api/status")" = 401 ] || fail "gate API without cookie must return 401"
+[ "$(curl -ks -o /dev/null -w '%{http_code}' "$ui_base/ui/gate/")" = 302 ] || fail "gate UI without cookie must redirect to login"
+[ "$(curl -ks -b "$jar" -o /dev/null -w '%{http_code}' "$ui_base/ui/gate/")" = 200 ] || fail "gate UI with session failed"
+gate_api() { curl -ksf -b "$jar" "$ui_base/ui/gate$1"; }
+gate_post() {
+  m=$1; body=$2; path=$3; shift 3
+  curl -ks -b "$jar" -H 'Content-Type: application/json' -X "$m" -d "$body" "$@" "$ui_base/ui/gate$path"
+}
+
+# Create sphere kids and members Alice & Bob before installing instances.
+[ "$(gate_post POST '{"id":"kids","title":"Дети"}' /api/spheres -o /dev/null -w '%{http_code}')" = 201 ] || fail "create sphere kids"
+[ "$(gate_post POST '{"id":"m_alice","name":"Алиса","read":["family"],"write":["family"],"acts":[]}' /api/members -o /dev/null -w '%{http_code}')" = 201 ] || fail "create m_alice"
+[ "$(gate_post POST '{"id":"m_bob","name":"Боб","read":["family","work"],"write":["family"],"acts":[]}' /api/members -o /dev/null -w '%{http_code}')" = 201 ] || fail "create m_bob"
 
 # Ensure catalog is loaded.
 wait_for 30 sh -c "curl -ksf -b '$jar' '$base/api/catalog' | grep -q '\"id\":\"probe\"'" || fail "catalog did not load"
@@ -137,9 +156,9 @@ wait_for 30 sh -c "curl -ksf -b '$jar' '$base/api/catalog' | grep -q '\"id\":\"p
 rights_a=$(api /api/catalog/probe/1.0.0 | python3 -c 'import json,sys; print(json.load(sys.stdin)["rights_sha256"])')
 rights_b=$(api /api/catalog/probe-net/1.0.0 | python3 -c 'import json,sys; print(json.load(sys.stdin)["rights_sha256"])')
 
-# 4. Install probe-a and probe-b.
+# 4. Install probe-a and probe-b (with service_spheres=["work"] for probe-b).
 req_a=$(python3 -c 'import json,sys; print(json.dumps({"module":"probe","version":"1.0.0","name":"probe-a","config":{"greeting":"hi-a","peer":"probe-b","host_addr":sys.argv[1],"host_port":int(sys.argv[2]),"expect_internet":False},"secrets":{"token":"accept-token"},"rights_sha256":sys.argv[3]}))' "$gw" "$tcp_port" "$rights_a")
-req_b=$(python3 -c 'import json,sys; print(json.dumps({"module":"probe-net","version":"1.0.0","name":"probe-b","config":{"greeting":"hi-b","peer":"probe-a","host_addr":sys.argv[1],"host_port":int(sys.argv[2]),"expect_internet":True},"secrets":{"token":"accept-token"},"rights_sha256":sys.argv[3]}))' "$gw" "$tcp_port" "$rights_b")
+req_b=$(python3 -c 'import json,sys; print(json.dumps({"module":"probe-net","version":"1.0.0","name":"probe-b","config":{"greeting":"hi-b","peer":"probe-a","host_addr":sys.argv[1],"host_port":int(sys.argv[2]),"expect_internet":True,"leak":False},"secrets":{"token":"accept-token"},"rights_sha256":sys.argv[3],"service_spheres":["work"]}))' "$gw" "$tcp_port" "$rights_b")
 
 code_a=$(curl -ks -b "$jar" -o "$tmpdir/inst_a" -w '%{http_code}' -H 'Content-Type: application/json' -X POST -d "$req_a" "$base/api/instances")
 [ "$code_a" = 202 ] || fail "install probe-a: HTTP $code_a $(cat "$tmpdir/inst_a")"
@@ -159,6 +178,140 @@ echo "$cfg_resp" | grep -q '"restarted":false' || fail "expected hot config relo
 started_after=$(docker inspect -f '{{.State.StartedAt}}' "$i-mod-probe-a")
 [ "$started_before" = "$started_after" ] || fail "container restarted on hot config"
 
+# 5a. Gatekeeper checks: direct HTTP without proxy signature, passes, core-down resilience, canary & urgent key rotation.
+docker exec "$i-mod-probe-a" python3 -c "
+import urllib.request, urllib.error
+try:
+    urllib.request.urlopen('http://$i-gate:8080/api/status', timeout=3)
+    raise SystemExit('unsigned direct request succeeded')
+except urllib.error.HTTPError as e:
+    assert e.code == 403, f'expected 403, got {e.code}'
+" || fail "direct unsigned gate HTTP must return 403"
+
+place_code=$(gate_post POST '{"id":"pl_test","title":"Тест","channel":"probe-b","address":"room:1","assistant":"probe-a","write":["family"],"members":["m_alice","m_bob"]}' /api/places -o /dev/null -w '%{http_code}')
+[ "$place_code" = 201 ] || fail "create pl_test: HTTP $place_code"
+
+check_passes_in_probe() {
+  docker exec -i "$i-mod-probe-a" python3 - <<'PY'
+import asyncio, json, nats
+from alterme import envelope, instance
+
+async def main():
+    inst = instance.load()
+    errs = []
+
+    async def on_err(exc):
+        errs.append(str(exc))
+
+    nc = await nats.connect(
+        inst.nats_url,
+        nkeys_seed=str(inst.creds),
+        inbox_prefix=f"_INBOX.{inst.name}",
+        error_cb=on_err,
+    )
+    try:
+        async def call(iface, method, body, target="", pass_tok=None, timeout=4):
+            name, ver = iface.rsplit(".", 1)
+            subj = f"rpc.{name}.{ver}.{method}" + (f".{target}" if target else "")
+            hdrs = envelope.build(instance=inst.name, type=f"{name}.{method}.{ver}", pass_token=pass_tok)
+            rep = await nc.request(subj, json.dumps(body).encode(), headers=hdrs, timeout=timeout)
+            return rep.headers.get("alter-status"), json.loads(rep.data)
+
+        st, res = await call("gate.v1", "pass.issue", {"place": "pl_test", "member": "m_bob"})
+        assert st == "ok" and res["read"] == ["family"], (st, res)
+        tok = res["pass"]
+
+        st, sec = await call("probe.v1", "secret", {}, target="probe-b", pass_tok=tok)
+        assert st == "ok" and sec["sub"] == "m_bob" and sec["read"] == ["family"], (st, sec)
+
+        st, _ = await call("gate.v1", "pass.issue", {"place": "pl_other", "member": "m_bob"})
+        assert st == "denied", st
+
+        try:
+            await call("gate.v1", "pass.service", {}, timeout=1)
+        except nats.errors.TimeoutError:
+            pass
+        else:
+            raise AssertionError("pass module must not reach rpc.gate.v1.pass.service")
+        assert any("permissions violation" in e.lower() and "pass.service" in e for e in errs), errs
+        print(tok)
+    finally:
+        await nc.close()
+
+asyncio.run(main())
+PY
+}
+
+saved_pass=$(check_passes_in_probe) || fail "pass.issue / probe.v1.secret check failed"
+
+docker exec -i "$i-mod-probe-b" python3 - <<'PY' || fail "probe-b service pass failed"
+import asyncio, json, nats
+from alterme import envelope, instance
+
+async def main():
+    inst = instance.load()
+    nc = await nats.connect(inst.nats_url, nkeys_seed=str(inst.creds), inbox_prefix=f"_INBOX.{inst.name}")
+    try:
+        hdrs = envelope.build(instance=inst.name, type="gate.pass.service.v1")
+        rep = await nc.request("rpc.gate.v1.pass.service", b"{}", headers=hdrs, timeout=4)
+        assert rep.headers.get("alter-status") == "ok", rep.headers
+        res = json.loads(rep.data)
+        assert res["read"] == ["work"] and res["write"] == ["work"], res
+    finally:
+        await nc.close()
+
+asyncio.run(main())
+PY
+
+# Core stop resilience: probe-a still gets passes from gate and probe-b verifies them while core is stopped.
+docker stop "$i-core" >/dev/null
+check_passes_in_probe >/dev/null || fail "gate failed while core was stopped"
+docker start "$i-core" >/dev/null
+wait_for 30 curl -ksf "$base/api/health" || fail "core did not come back after stop"
+wait_for 60 component_ready gate || fail "gate component not ready after core restart"
+
+# Live canary: ok -> leak -> ok.
+canary_ok=$(gate_post POST '{}' /api/canary)
+echo "$canary_ok" | grep -q '"status":"ok"' || fail "expected canary ok: $canary_ok"
+
+leak_cfg=$(api_post PUT '{"config":{"greeting":"hi-b","peer":"probe-a","host_addr":"'"$gw"'","host_port":'"$tcp_port"',"expect_internet":true,"leak":true}}' /api/instances/probe-b/config)
+echo "$leak_cfg" | grep -q '"restarted":false' || fail "expected hot reload for leak=true: $leak_cfg"
+canary_leak=$(gate_post POST '{}' /api/canary)
+echo "$canary_leak" | grep -q '"status":"leak"' || fail "expected canary leak: $canary_leak"
+wait_for 20 sh -c "curl -ksf -b '$jar' '$base/api/components/events' | grep -q '\"kind\":\"canary_leak\"'" || fail "canary_leak event missing"
+
+api_post PUT '{"config":{"greeting":"hi-b","peer":"probe-a","host_addr":"'"$gw"'","host_port":'"$tcp_port"',"expect_internet":true,"leak":false}}' /api/instances/probe-b/config >/dev/null
+canary_back=$(gate_post POST '{}' /api/canary)
+echo "$canary_back" | grep -q '"status":"ok"' || fail "expected canary back to ok: $canary_back"
+
+# Urgent key rotation: previously issued pass must be rejected within ~60 s.
+rot_code=$(gate_post POST '{"urgent":true}' /api/keys/rotate -o /dev/null -w '%{http_code}')
+[ "$rot_code" = 200 ] || fail "urgent rotate: HTTP $rot_code"
+
+docker exec -i "$i-mod-probe-a" python3 - "$saved_pass" <<'PY' || fail "old pass was not rejected after urgent rotation"
+import asyncio, json, sys, time, nats
+from alterme import envelope, instance
+
+tok = sys.argv[1]
+
+async def main():
+    inst = instance.load()
+    nc = await nats.connect(inst.nats_url, nkeys_seed=str(inst.creds), inbox_prefix=f"_INBOX.{inst.name}")
+    try:
+        deadline = time.monotonic() + 70
+        while time.monotonic() < deadline:
+            hdrs = envelope.build(instance=inst.name, type="probe.secret.v1", pass_token=tok)
+            rep = await nc.request("rpc.probe.v1.secret.probe-b", b"{}", headers=hdrs, timeout=4)
+            if rep.headers.get("alter-status") == "denied":
+                return
+            await asyncio.sleep(5)
+        raise SystemExit("old pass still accepted after 70 s")
+    finally:
+        await nc.close()
+
+asyncio.run(main())
+PY
+
 # 6. Stop, start, logs, delete.
 curl -ksf -b "$jar" -X POST "$base/api/instances/probe-a/stop" >/dev/null
 wait_for 30 sh -c "curl -ksf -b '$jar' '$base/api/instances/probe-a' | grep -q '\"state\":\"stopped\"'" || fail "probe-a did not stop"
@@ -176,5 +329,6 @@ done
 mod_dbs=$(docker exec "$i-postgres" psql -U postgres -tAc "SELECT datname FROM pg_database WHERE datname LIKE 'mod_%'")
 [ -z "$mod_dbs" ] || fail "module databases left after delete: $mod_dbs"
 api /api/instances | grep -q '"instances":\[\]' || fail "instances list not empty after delete"
+wait_for 15 sh -c "curl -ksf -b '$jar' '$ui_base/ui/gate/api/places' | grep -q '\"places\":\[\]'" || fail "places not cleaned up after channel delete"
 
 echo "acceptance test passed"

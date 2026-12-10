@@ -1,0 +1,30 @@
+{
+  "jwks": {
+    "keys": [
+      {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "kid": "nEArpjG3kYMcxbdzInyGlBEYQUw7RfAfe3Tw1fZvAA0",
+        "x": "IVL40Zt5HSRFMkLhXy6rbLfP-ntqXtMAl5YOBpiB2xI",
+        "use": "sig",
+        "alg": "EdDSA"
+      }
+    ]
+  },
+  "now": 1765346410,
+  "member": [
+    "eyJhbGciOiJFZERTQSIsInR5cCI6ImFsdGVybWUtcGFzcyIsImtpZCI6Im5FQXJwakcza1lNY3hiZHpJbnlHbEJFWVFVdzdSZkFmZTNUdzFmWnZBQTAifQ",
+    "eyJpc3MiOiJhbHRlcm1lOi8vZ2F0ZSIsImF1ZCI6ImFsdGVybWUiLCJqdGkiOiIwMUpGNEEwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImlhdCI6MTc2NTM0NjQwMCwiZXhwIjoxNzY1MzQ2NzAwLCJraW5kIjoibWVtYmVyIiwic3ViIjoibV9hbGljZSIsInBsYWNlIjoicGxfZmFtaWx5LWdyb3VwIiwiYmVhcmVyIjoiYXNzaXN0YW50IiwicmVhZCI6WyJmYW1pbHkiXSwid3JpdGUiOlsiZmFtaWx5Il0sImFjdHMiOlsiY2FsZW5kYXIud3JpdGUiXX0",
+    "Va2AN6FXJ3RW_fXIARUjs5U6qk1Rfyz0CXMRnZR47FWUxPxGe28rMm9muV5fnGEOmg1xSomOXhSFzQB-VftVDA"
+  ],
+  "service": [
+    "eyJhbGciOiJFZERTQSIsInR5cCI6ImFsdGVybWUtcGFzcyIsImtpZCI6Im5FQXJwakcza1lNY3hiZHpJbnlHbEJFWVFVdzdSZkFmZTNUdzFmWnZBQTAifQ",
+    "eyJpc3MiOiJhbHRlcm1lOi8vZ2F0ZSIsImF1ZCI6ImFsdGVybWUiLCJqdGkiOiIwMUpGNEEwMDAwMDAwMDAwMDAwMDAwMDAwMiIsImlhdCI6MTc2NTM0NjQwMCwiZXhwIjoxNzY1MzQ2NzAwLCJraW5kIjoic2VydmljZSIsInN1YiI6InN1bW1hcnkiLCJiZWFyZXIiOiJzdW1tYXJ5IiwicmVhZCI6WyJ3b3JrIl0sIndyaXRlIjpbIndvcmsiXSwiYWN0cyI6W119",
+    "lmn3Hs7Xo0LYRk8oOmgvJNl0wSYFssnXCjwmmmRWPvGgz8k69N6BhahNLWNNm8ku7O1eBSIpYYTzLEr4N7dfCQ"
+  ],
+  "canary": [
+    "eyJhbGciOiJFZERTQSIsInR5cCI6ImFsdGVybWUtcGFzcyIsImtpZCI6Im5FQXJwakcza1lNY3hiZHpJbnlHbEJFWVFVdzdSZkFmZTNUdzFmWnZBQTAifQ",
+    "eyJpc3MiOiJhbHRlcm1lOi8vZ2F0ZSIsImF1ZCI6ImFsdGVybWUiLCJqdGkiOiIwMUpGNEEwMDAwMDAwMDAwMDAwMDAwMDAwMyIsImlhdCI6MTc2NTM0NjQwMCwiZXhwIjoxNzY1MzQ2NDYwLCJraW5kIjoiY2FuYXJ5Iiwic3ViIjoiZ2F0ZSIsImJlYXJlciI6ImdhdGUiLCJyZWFkIjpbImZhbWlseSJdLCJ3cml0ZSI6W10sImFjdHMiOltdfQ",
+    "n446kzD1Tz65g0czDLCwdOtimio9mmCKOUeFeYqL9izFU9X-1aJA_9IFnJza2dUtCJvRou3TW9IASwq5lgsHAg"
+  ]
+}

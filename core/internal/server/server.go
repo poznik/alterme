@@ -42,6 +42,8 @@ type Config struct {
 	Catalog Catalog
 	// Instances manages module instances; nil disables module operations.
 	Instances Instances
+	// UIPort is the public HTTPS port of the UI proxy (:8444 by default); 0 disables the link.
+	UIPort int
 }
 
 // Components is the supervisor of the system components as the API sees it.
@@ -80,6 +82,7 @@ func New(cfg Config) http.Handler {
 	mux.Handle("GET /api/instances/{name}", h.requireSession(h.instanceGet))
 	mux.Handle("PUT /api/instances/{name}/config", h.requireSession(h.instanceConfig))
 	mux.Handle("PUT /api/instances/{name}/secrets", h.requireSession(h.instanceSecrets))
+	mux.Handle("PUT /api/instances/{name}/service-spheres", h.requireSession(h.instanceServiceSpheres))
 	mux.Handle("POST /api/instances/{name}/start", h.requireSession(h.instanceStart))
 	mux.Handle("POST /api/instances/{name}/stop", h.requireSession(h.instanceStop))
 	mux.Handle("DELETE /api/instances/{name}", h.requireSession(h.instanceRemove))
@@ -261,10 +264,14 @@ func (h *handler) password(w http.ResponseWriter, r *http.Request, s session) {
 }
 
 func (h *handler) core(w http.ResponseWriter, _ *http.Request, _ session) {
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"version":    h.Version,
 		"started_at": h.StartedAt.UTC().Format(time.RFC3339),
-	})
+	}
+	if h.UIPort > 0 {
+		resp["ui_port"] = h.UIPort
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *handler) components(w http.ResponseWriter, _ *http.Request, _ session) {

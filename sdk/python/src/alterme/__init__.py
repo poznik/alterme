@@ -18,7 +18,7 @@ from .errors import (
 )
 from .files import FileRef
 from .module import Event, Module, Request
-from .passes import Pass
+from .passes import IssuedPass, Pass
 
 try:
     __version__ = version("alterme-sdk")
@@ -35,6 +35,7 @@ __all__ = [
     "FileCorrupted",
     "FileRef",
     "Internal",
+    "IssuedPass",
     "ManifestMismatch",
     "Module",
     "NotFound",

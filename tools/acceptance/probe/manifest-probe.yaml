@@ -2,7 +2,7 @@ manifest: 1
 id: probe
 version: 1.0.0
 name: Проба
-summary: Модуль приёмки для проверки изоляции.
+summary: Модуль приёмки для проверки изоляции и прав вахтёра.
 kind: other
 license: Apache-2.0
 image: 127.0.0.1:5000/alterme-probe
@@ -16,11 +16,11 @@ provides:
 uses:
   rpc:
     - interface: probe.v1
-      methods: [ping]
+      methods: [ping, secret]
   events:
     - probe.pinged.v1
 data:
-  access: none
+  access: pass
 storage:
   volume: true
   database: true

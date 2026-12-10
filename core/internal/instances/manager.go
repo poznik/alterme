@@ -45,16 +45,17 @@ const (
 
 // Domain errors mapped by the HTTP API to status codes.
 var (
-	ErrModuleNotFound   = errors.New("модуль не найден в каталоге")
-	ErrInstanceNotFound = errors.New("экземпляр не найден")
-	ErrInvalidName      = errors.New("некорректное имя экземпляра")
-	ErrNameTaken        = errors.New("экземпляр с таким именем уже есть")
-	ErrSingleInstance   = errors.New("можно установить только один экземпляр этого модуля")
-	ErrRightsMismatch   = errors.New("список прав устарел — обновите страницу и проверьте права заново")
-	ErrMissingSecret    = errors.New("не задан обязательный секрет")
-	ErrInvalidSecret    = errors.New("неизвестный или пустой секрет")
-	ErrBadConfirm       = errors.New("подтверждение не совпадает с именем экземпляра")
-	ErrInstalling       = errors.New("экземпляр сейчас устанавливается или удаляется")
+	ErrModuleNotFound        = errors.New("модуль не найден в каталоге")
+	ErrInstanceNotFound      = errors.New("экземпляр не найден")
+	ErrInvalidName           = errors.New("некорректное имя экземпляра")
+	ErrNameTaken             = errors.New("экземпляр с таким именем уже есть")
+	ErrSingleInstance        = errors.New("можно установить только один экземпляр этого модуля")
+	ErrRightsMismatch        = errors.New("список прав устарел — обновите страницу и проверьте права заново")
+	ErrMissingSecret         = errors.New("не задан обязательный секрет")
+	ErrInvalidSecret         = errors.New("неизвестный или пустой секрет")
+	ErrBadConfirm            = errors.New("подтверждение не совпадает с именем экземпляра")
+	ErrInstalling            = errors.New("экземпляр сейчас устанавливается или удаляется")
+	ErrInvalidServiceSpheres = errors.New("некорректные служебные сферы")
 )
 
 // Docker is what the instance manager needs of the Docker Engine API.
@@ -118,12 +119,13 @@ type Config struct {
 
 // InstallRequest is the payload of POST /api/instances.
 type InstallRequest struct {
-	Module       string            `json:"module"`
-	Version      string            `json:"version"`
-	Name         string            `json:"name"`
-	Config       map[string]any    `json:"config"`
-	Secrets      map[string]string `json:"secrets"`
-	RightsSHA256 string            `json:"rights_sha256"`
+	Module         string            `json:"module"`
+	Version        string            `json:"version"`
+	Name           string            `json:"name"`
+	Config         map[string]any    `json:"config"`
+	Secrets        map[string]string `json:"secrets"`
+	RightsSHA256   string            `json:"rights_sha256"`
+	ServiceSpheres []string          `json:"service_spheres,omitempty"`
 }
 
 // Check is one named health check reported by a module heartbeat.
@@ -157,11 +159,14 @@ type SecretState struct {
 // Detail is the full state of one instance in GET /api/instances/{name}.
 type Detail struct {
 	Summary
-	Checks       []Check         `json:"checks"`
-	Config       map[string]any  `json:"config"`
-	ConfigSchema any             `json:"config_schema,omitempty"`
-	Secrets      []SecretState   `json:"secrets"`
-	Rights       []manifest.Line `json:"rights"`
+	DataAccess     string          `json:"data_access"`
+	ServiceSpheres []string        `json:"service_spheres,omitempty"`
+	Places         []PlaceUsage    `json:"places,omitempty"`
+	Checks         []Check         `json:"checks"`
+	Config         map[string]any  `json:"config"`
+	ConfigSchema   any             `json:"config_schema,omitempty"`
+	Secrets        []SecretState   `json:"secrets"`
+	Rights         []manifest.Line `json:"rights"`
 }
 
 type pulseState struct {
@@ -194,13 +199,15 @@ type Manager struct {
 	opMu  sync.Mutex
 	locks map[string]*sync.Mutex
 
-	pulseMu    sync.Mutex
-	pulses     map[string]*pulseState
-	started    map[string]time.Time
-	users      map[string]string // instance -> parsed "uid:gid"
-	busSync    map[string]bool   // instance -> bus objects ensured
-	ensureBus  func(context.Context, string, *manifest.Manifest) error
-	cleanupBus func(context.Context, string, *manifest.Manifest) error
+	pulseMu      sync.Mutex
+	pulses       map[string]*pulseState
+	started      map[string]time.Time
+	users        map[string]string // instance -> parsed "uid:gid"
+	busSync      map[string]bool   // instance -> bus objects ensured
+	gateDirty    bool
+	gateLastSync string
+	ensureBus    func(context.Context, string, *manifest.Manifest) error
+	cleanupBus   func(context.Context, string, *manifest.Manifest) error
 }
 
 // NewManager creates an instance Manager and wires its bus permissions source.
@@ -283,7 +290,8 @@ func (m *Manager) Permissions() map[string]manifest.Permissions {
 		}
 		all = append(all, manifest.Instance{Name: r.Name, Manifest: man})
 	}
-	out := make(map[string]manifest.Permissions, len(all))
+	out := make(map[string]manifest.Permissions, len(all)+1)
+	out[natsconf.UserGate] = manifest.GatePermissions(all)
 	for _, self := range all {
 		out[natsconf.ModuleUser(self.Name)] = manifest.Rights(self, all)
 	}
@@ -328,20 +336,26 @@ func (m *Manager) Run(ctx context.Context) {
 
 	m.recover(ctx)
 
-	var sub *nats.Subscription
+	var sub, gateSub *nats.Subscription
 	defer func() {
 		if sub != nil {
 			_ = sub.Unsubscribe()
 		}
+		if gateSub != nil {
+			_ = gateSub.Unsubscribe()
+		}
 		m.wg.Wait()
 	}()
 
+	m.markGateDirty()
 	ticker := time.NewTicker(silentCheckTick)
 	defer ticker.Stop()
 
 	for {
 		sub = m.ensureHealthSub(sub)
+		gateSub = m.ensureGateCoreSub(gateSub)
 		m.syncReady(ctx)
+		m.flushGateSync(ctx)
 		m.checkSilent(ctx)
 
 		select {
@@ -645,6 +659,9 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (Summary, err
 	if req.RightsSHA256 != wantRights {
 		return Summary{}, ErrRightsMismatch
 	}
+	if len(req.ServiceSpheres) > 0 && mod.Data.Access != "service" {
+		return Summary{}, fmt.Errorf("%w: у модуля нет служебного доступа", ErrInvalidServiceSpheres)
+	}
 
 	manBytes, err := json.Marshal(mod.Raw)
 	if err != nil {
@@ -683,6 +700,7 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (Summary, err
 		return Summary{}, err
 	}
 
+	serviceSpheres := append([]string(nil), req.ServiceSpheres...)
 	m.bgMu.Lock()
 	bg := m.bgCtx
 	m.bgMu.Unlock()
@@ -691,7 +709,7 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (Summary, err
 		defer m.wg.Done()
 		ictx, cancel := context.WithTimeout(bg, installTimeout)
 		defer cancel()
-		m.installAsync(ictx, req.Name, mod, cfgBytes, secBytes, dbPass)
+		m.installAsync(ictx, req.Name, mod, cfgBytes, secBytes, dbPass, serviceSpheres)
 	}()
 
 	return Summary{
@@ -733,7 +751,7 @@ func validateInstallSecrets(defs []manifest.Secret, input map[string]string) (ma
 	return out, nil
 }
 
-func (m *Manager) installAsync(ctx context.Context, name string, mod *manifest.Manifest, cfgBytes []byte, secBytes map[string][]byte, dbPass []byte) {
+func (m *Manager) installAsync(ctx context.Context, name string, mod *manifest.Manifest, cfgBytes []byte, secBytes map[string][]byte, dbPass []byte, serviceSpheres []string) {
 	lock := m.lockFor(name)
 	lock.Lock()
 	defer lock.Unlock()
@@ -835,6 +853,16 @@ func (m *Manager) installAsync(ctx context.Context, name string, mod *manifest.M
 	if err := m.store.SetInstancePhase(ctx, name, store.PhaseReady); err != nil {
 		fail("база ядра", err)
 		return
+	}
+	if mod.Data.Access == "service" && len(serviceSpheres) > 0 {
+		_ = m.syncGate(ctx)
+		if err := m.setGateServiceSpheres(ctx, name, serviceSpheres); err != nil {
+			fail("служебные сферы", err)
+			return
+		}
+	} else {
+		m.markGateDirty()
+		_ = m.syncGate(ctx)
 	}
 	m.sup.Record(ctx, comp.Name(), system.KindInstalled, mod.ID+" "+mod.Version, nil)
 }
@@ -951,13 +979,26 @@ func (m *Manager) Get(ctx context.Context, name string) (Detail, error) {
 			Set:   isSet,
 		})
 	}
+	var serviceSpheres []string
+	if man.Data.Access == "service" {
+		if sp, gerr := m.getGateServiceSpheres(ctx, name); gerr == nil {
+			serviceSpheres = sp
+		}
+	}
+	var places []PlaceUsage
+	if pl, gerr := m.getGateInstanceUsage(ctx, name); gerr == nil {
+		places = pl
+	}
 	return Detail{
-		Summary:      sum,
-		Checks:       checks,
-		Config:       cfg,
-		ConfigSchema: man.Config,
-		Secrets:      secStates,
-		Rights:       manifest.Consent(man),
+		Summary:        sum,
+		DataAccess:     man.Data.Access,
+		ServiceSpheres: serviceSpheres,
+		Places:         places,
+		Checks:         checks,
+		Config:         cfg,
+		ConfigSchema:   man.Config,
+		Secrets:        secStates,
+		Rights:         manifest.Consent(man),
 	}, nil
 }
 
@@ -1202,7 +1243,12 @@ func (m *Manager) setDesired(ctx context.Context, name, desired string) error {
 		m.started[name] = m.now().UTC()
 		m.pulseMu.Unlock()
 	}
-	return m.sup.ReconcileComponent(ctx, componentName(name))
+	if err := m.sup.ReconcileComponent(ctx, componentName(name)); err != nil {
+		return err
+	}
+	m.markGateDirty()
+	_ = m.syncGate(ctx)
+	return nil
 }
 
 // Remove deletes an instance and all of its resources after confirming its name.
@@ -1283,6 +1329,8 @@ func (m *Manager) purge(ctx context.Context, name string, man *manifest.Manifest
 	delete(m.users, name)
 	delete(m.busSync, name)
 	m.pulseMu.Unlock()
+	m.markGateDirty()
+	_ = m.syncGate(ctx)
 	return nil
 }
 

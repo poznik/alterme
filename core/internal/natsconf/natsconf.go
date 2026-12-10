@@ -30,10 +30,11 @@ const (
 	AccountApp = "ALTERME"
 )
 
-// Users of the core itself.
+// Users of the core and system services.
 const (
 	UserCore = "core"
 	UserSys  = "core-sys"
+	UserGate = "gate"
 )
 
 // FileName is the configuration file in the shared directory.
@@ -48,6 +49,7 @@ type Store interface {
 var coreUsers = []struct{ name, account string }{
 	{UserCore, AccountApp},
 	{UserSys, AccountSys},
+	{UserGate, AccountApp},
 }
 
 // NewUser makes a fresh key pair for a user.
@@ -141,6 +143,11 @@ func permissionsOf(u store.NATSUser, perms map[string]manifest.Permissions) mani
 		return manifest.Permissions{Publish: []string{"$SYS.REQ.>"}, Subscribe: []string{"_INBOX.>"}}
 	case u.Name == UserCore:
 		return manifest.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}
+	case u.Name == UserGate:
+		if p, ok := perms[UserGate]; ok {
+			return p
+		}
+		return manifest.GatePermissions(nil)
 	default:
 		return perms[u.Name]
 	}
@@ -257,9 +264,12 @@ func Connect(url string, u store.NATSUser, name string) (*nats.Conn, error) {
 		return nil, fmt.Errorf("natsconf: seed of %s: %w", u.Name, err)
 	}
 	opts := []nats.Option{nats.Name(name)}
-	if u.Name == UserCore {
+	switch u.Name {
+	case UserCore:
 		// Modules answer the core on _INBOX.core; "core" is no instance name.
 		opts = append(opts, nats.CustomInboxPrefix("_INBOX.core"))
+	case UserGate:
+		opts = append(opts, nats.CustomInboxPrefix("_INBOX.gate"))
 	}
 	return nats.Connect(url, append(opts,
 		nats.Nkey(u.PublicKey, kp.Sign),

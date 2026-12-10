@@ -77,6 +77,7 @@ def load(run: Path | None = None) -> Instance:
 class Manifest:
     id: str
     access: str
+    owner: bool = False
     provides_events: frozenset[str] = frozenset()
     provides_rpc: frozenset[tuple[str, str]] = frozenset()  # (interface, method)
     uses_events: frozenset[str] = frozenset()
@@ -86,9 +87,11 @@ class Manifest:
     def from_dict(cls, data: dict[str, Any]) -> Manifest:
         provides = data.get("provides") or {}
         uses = data.get("uses") or {}
+        data_sec = data.get("data") or {}
         return cls(
             id=str(data["id"]),
-            access=str((data.get("data") or {}).get("access", "none")),
+            access=str(data_sec.get("access", "none")),
+            owner=bool(data_sec.get("owner", False)),
             provides_events=frozenset(provides.get("events") or []),
             provides_rpc=frozenset(
                 (item["interface"], method)
@@ -109,7 +112,13 @@ class Manifest:
             raise ValueError("manifest is not a mapping")
         return cls.from_dict(data)
 
-    def check(self, rpc_methods: set[tuple[str, str]], event_types: set[str]) -> None:
+    def check(
+        self,
+        rpc_methods: set[tuple[str, str]],
+        event_types: set[str],
+        *,
+        has_canary: bool = False,
+    ) -> None:
         """Handlers and manifest must match both ways: otherwise NATS would quietly refuse.
 
         ``rpc_methods`` holds (interface, method) pairs of the ``@rpc`` handlers.
@@ -126,5 +135,7 @@ class Manifest:
             f"@event {t} is not in uses.events" for t in sorted(event_types - self.uses_events)
         ]
         found += [f"uses.events {t} has no @event" for t in sorted(self.uses_events - event_types)]
+        if self.owner and not has_canary:
+            found.append("data.owner is true but @canary is not registered")
         if found:
             raise ManifestMismatch("; ".join(found))

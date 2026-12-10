@@ -20,6 +20,7 @@ node_modules/
 .idea/
 .vscode/
 core/web/dist/
+core/web/dist-gate/
 *.tsbuildinfo
 
 # SDK test server (tools/test-nats.sh)

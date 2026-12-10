@@ -30,7 +30,7 @@ func TestEnsureUsersOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(first) != 2 {
+	if len(first) != 3 {
 		t.Fatalf("users: %+v", first)
 	}
 	second, err := EnsureUsers(ctx, st, now)
@@ -105,6 +105,19 @@ func TestRenderGolden(t *testing.T) {
 	}
 	if strings.Contains(got, "SUSECRET") {
 		t.Fatal("a seed reached the file")
+	}
+}
+
+func TestRenderIncludesGatePermissions(t *testing.T) {
+	users := []store.NATSUser{
+		{Name: UserGate, Account: AccountApp, PublicKey: "UAGATE", Seed: []byte("SUSECRETGATE")},
+	}
+	got := string(Render(users, DefaultSettings, nil))
+	if !strings.Contains(got, "# gate") || !strings.Contains(got, `"_INBOX.gate.>"`) || !strings.Contains(got, `"rpc.gate.v1.pass.issue gate.v1"`) {
+		t.Fatalf("gate permissions missing:\n%s", got)
+	}
+	if strings.Contains(got, "SUSECRETGATE") {
+		t.Fatal("gate seed leaked")
 	}
 }
 

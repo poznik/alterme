@@ -481,3 +481,87 @@ async def test_failed_start_closes_the_connection(bus, server):
         async with run_module(listener, instance="listener", manifest=LISTENER, server=server):
             pass
     assert listener._nc is None
+
+
+async def test_gate_issue_service_and_canary_handler(bus, server, nc, gate):
+    owner_manifest = {
+        "manifest": 1,
+        "id": "owner-mod",
+        "data": {"access": "pass", "owner": True},
+    }
+    missing_canary = Module()
+    with pytest.raises(Exception, match="@canary"):
+        async with run_module(
+            missing_canary, instance="owner-mod", manifest=owner_manifest, server=server
+        ):
+            pass
+
+    app = Module()
+
+    @app.canary
+    async def on_canary(pass_, foreign):
+        assert pass_.kind == "canary"
+        return [["family"]]
+
+    # Fake gate responder on NATS for pass.issue & pass.service
+    async def on_issue(msg):
+        tok = gate.issue(bearer="owner-mod", read=["family"])
+        body = {
+            "pass": tok,
+            "exp": int(time.time()) + 300,
+            "read": ["family"],
+            "write": [],
+            "acts": [],
+        }
+        await nc.publish(msg.reply, json.dumps(body).encode(), headers={"alter-status": "ok"})
+
+    async def on_service(msg):
+        tok = gate.issue(
+            kind="service", place=None, bearer="owner-mod", read=["work"], write=["work"]
+        )
+        body = {
+            "pass": tok,
+            "exp": int(time.time()) + 300,
+            "read": ["work"],
+            "write": ["work"],
+            "acts": [],
+        }
+        await nc.publish(msg.reply, json.dumps(body).encode(), headers={"alter-status": "ok"})
+
+    s1 = await nc.subscribe("rpc.gate.v1.pass.issue", cb=on_issue)
+    s2 = await nc.subscribe("rpc.gate.v1.pass.service", cb=on_service)
+    try:
+        async with run_module(app, instance="owner-mod", manifest=owner_manifest, server=server):
+            issued = await app.passes.issue("pl_test", "m_alice")
+            assert issued.read == {"family"}
+            svc_pass = await app.passes.service()
+            assert svc_pass.read == {"work"}
+
+            # Gate sends a canary check -> ok
+            ctok = gate.issue(kind="canary", sub="gate", place=None, bearer="gate", read=["family"])
+            headers = envelope.build(instance="gate", type="sys.canary.v1")
+            sub = await nc.subscribe("_INBOX.gate.c1", max_msgs=1)
+            await nc.publish(
+                "sys.owner-mod.canary",
+                json.dumps({"pass": ctok, "foreign": ["work"]}).encode(),
+                reply="_INBOX.gate.c1",
+                headers=headers,
+            )
+            rep = await sub.next_msg(timeout=2)
+            assert rep.headers["alter-status"] == "ok"
+            assert json.loads(rep.data) == {"released": [["family"]]}
+
+            # Impostor cannot trigger canary
+            bad_headers = envelope.build(instance="evil", type="sys.canary.v1")
+            sub2 = await nc.subscribe("_INBOX.evil.c2", max_msgs=1)
+            await nc.publish(
+                "sys.owner-mod.canary",
+                json.dumps({"pass": ctok, "foreign": ["work"]}).encode(),
+                reply="_INBOX.evil.c2",
+                headers=bad_headers,
+            )
+            rep2 = await sub2.next_msg(timeout=2)
+            assert rep2.headers["alter-status"] == "denied"
+    finally:
+        await s1.unsubscribe()
+        await s2.unsubscribe()

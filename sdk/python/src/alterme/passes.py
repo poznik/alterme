@@ -31,6 +31,15 @@ REQUIRED = ("iss", "aud", "jti", "iat", "exp", "kind", "sub", "bearer", "read", 
 
 
 @dataclass(frozen=True)
+class IssuedPass:
+    token: str
+    exp: int
+    read: frozenset[str]
+    write: frozenset[str]
+    acts: frozenset[str]
+
+
+@dataclass(frozen=True)
 class Pass:
     token: str
     jti: str
@@ -141,11 +150,35 @@ class PassVerifier:
         clock: Callable[[], float] = time.time,
         leeway: int = LEEWAY,
         max_lifetime: int = MAX_LIFETIME,
+        rpc_call: Callable[[str, str, Any], Awaitable[Any]] | None = None,
     ) -> None:
         self.keys = keys
         self._clock = clock
         self._leeway = leeway
         self._max_lifetime = max_lifetime
+        self._rpc_call = rpc_call
+        self._service_cache: IssuedPass | None = None
+        self._service_lock = asyncio.Lock()
+
+    async def issue(self, place: str, member: str) -> IssuedPass:
+        """Request a member pass from the gatekeeper for ``place`` and ``member``."""
+        if self._rpc_call is None:
+            raise RuntimeError("PassVerifier has no bus connection")
+        body = await self._rpc_call("gate.v1", "pass.issue", {"place": place, "member": member})
+        return _parse_issued(body)
+
+    async def service(self) -> IssuedPass:
+        """Request (and cache until ``exp - 30s``) a service pass from the gatekeeper."""
+        if self._rpc_call is None:
+            raise RuntimeError("PassVerifier has no bus connection")
+        async with self._service_lock:
+            now = self._clock()
+            if self._service_cache is not None and now < self._service_cache.exp - 30:
+                return self._service_cache
+            body = await self._rpc_call("gate.v1", "pass.service", {})
+            issued = _parse_issued(body)
+            self._service_cache = issued
+            return issued
 
     async def verify(self, token: str | None, source: str) -> Pass:
         """Check a pass presented by instance ``source`` (from ``ce-source``).
@@ -207,12 +240,12 @@ class PassVerifier:
 
         kind = claims["kind"]
         place = claims.get("place")
-        if kind not in ("member", "service"):
+        if kind not in ("member", "service", "canary"):
             raise Denied("pass kind is unknown")
         if kind == "member" and not isinstance(place, str):
             raise Denied("member pass without place")
-        if kind == "service" and place is not None:
-            raise Denied("service pass with place")
+        if kind in ("service", "canary") and place is not None:
+            raise Denied(f"{kind} pass with place")
         for name in ("jti", "sub", "bearer"):
             if not isinstance(claims[name], str) or not claims[name]:
                 raise Denied(f"pass field {name} is empty")
@@ -232,3 +265,18 @@ class PassVerifier:
             iat=claims["iat"],
             exp=claims["exp"],
         )
+
+
+def _parse_issued(body: Any) -> IssuedPass:
+    if not isinstance(body, dict) or not isinstance(body.get("pass"), str):
+        raise ValueError("malformed pass reply")
+    exp = body.get("exp")
+    if not isinstance(exp, int) or isinstance(exp, bool):
+        raise ValueError("malformed pass exp")
+    return IssuedPass(
+        token=body["pass"],
+        exp=exp,
+        read=frozenset(str(x) for x in (body.get("read") or [])),
+        write=frozenset(str(x) for x in (body.get("write") or [])),
+        acts=frozenset(str(x) for x in (body.get("acts") or [])),
+    )

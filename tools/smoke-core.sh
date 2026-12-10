@@ -10,6 +10,7 @@ tag=${1:?image tag}
 build=${2:-}
 i=alterme-smoke
 port=${SMOKE_PORT:-8443}
+ui_port=${SMOKE_UI_PORT:-$((port + 1))}
 base=https://localhost:$port
 here=$(dirname "$0")
 jar=$(mktemp)
@@ -44,7 +45,7 @@ case "$build" in
 "") docker buildx build --load --platform linux/amd64 -t "$tag" core ;;
 *) echo "usage: $0 <image-tag> [--no-build]" >&2; exit 2 ;;
 esac
-"$here/dev-up.sh" "$tag" "$i" "$port"
+"$here/dev-up.sh" "$tag" "$i" "$port" "$ui_port"
 
 wait_for 30 curl -ksf "$base/api/health" || fail "core did not answer"
 curl -ksf "$base/api/health" | grep -q '"status":"ok"'
@@ -84,12 +85,16 @@ component() {
 # containers; the first pull of Postgres takes a while.
 wait_for 240 component nats running healthy || fail "NATS not healthy: $(api /api/components)"
 wait_for 120 component postgres running healthy || fail "Postgres not healthy: $(api /api/components)"
+wait_for 120 component gate running healthy || fail "Gate not healthy: $(api /api/components)"
 component docker running healthy || fail "Docker connection: $(api /api/components)"
 api /api/components/events | grep -q '"component":"nats","kind":"created"' || fail "no created event"
 
 # The proxy refuses what the core must never do.
 docker inspect -f '{{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}} {{.Config.User}}' "$i-nats" |
   grep -q '^false true 65532:65532$' || fail "NATS sandbox: $(docker inspect -f '{{json .HostConfig}}' "$i-nats")"
+docker inspect -f '{{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}} {{.Config.User}}' "$i-gate" |
+  grep -q '^false true 65532:65532$' || fail "Gate sandbox: $(docker inspect -f '{{json .HostConfig}}' "$i-gate")"
+[ "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$i-gate")" = "$i" ] || fail "Gate network is not internal $i"
 [ "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$i-proxy")" = none ] || fail "the proxy has a network"
 [ "$(docker network inspect -f '{{.Internal}}' "$i")" = true ] || fail "the installation network is not internal"
 

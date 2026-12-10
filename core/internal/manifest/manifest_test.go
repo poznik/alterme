@@ -141,7 +141,7 @@ uses:
 	for _, want := range []string{
 		"evt.raw.record.v1.tg", "rpc.raw.v1.sources.check", "rpc.raw.v1.sources.check.raw",
 		"sys.tg.>", "evt.sys.dead-letter.v1.tg", "$O.in-raw.>", "$JS.API.STREAM.INFO.OBJ_in-raw",
-		"$JS.API.STREAM.MSG.GET.OBJ_in-tg",
+		"$JS.API.STREAM.MSG.GET.OBJ_in-tg", "rpc.gate.v1.keys",
 	} {
 		if !slices.Contains(got.Publish, want) {
 			t.Errorf("tg cannot publish %s", want)
@@ -223,7 +223,7 @@ func TestConsent(t *testing.T) {
 
 func TestInstanceNames(t *testing.T) {
 	for name, ok := range map[string]bool{
-		"demo": true, "demo-2": true, "a": true, "core": false, "sys": false, "Demo": false,
+		"demo": true, "demo-2": true, "a": true, "core": false, "sys": false, "gate": false, "Demo": false,
 		"demo--x": false, "-demo": false, "2demo": false, "a234567890123456789012345": false,
 	} {
 		if err := ValidInstanceName(name); (err == nil) != ok {
@@ -235,5 +235,44 @@ func TestInstanceNames(t *testing.T) {
 func TestNames(t *testing.T) {
 	if StreamName("raw.record.v1") != "RAW_RECORD_V1" || ConsumerName("summary", "raw.stored.v1") != "summary--raw-stored-v1" {
 		t.Fatal("names differ from the bus contract")
+	}
+}
+
+func mustYAMLWithData(t *testing.T, id, dataLine, extra string) *Manifest {
+	t.Helper()
+	src := bytes.Replace(demoYAML(extra), []byte("id: demo"), []byte("id: "+id), 1)
+	src = bytes.Replace(src, []byte("data: {access: none}"), []byte(dataLine), 1)
+	m, err := ParseYAML(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestGateRightsAndPermissions(t *testing.T) {
+	passMod := Instance{"assistant", mustYAMLWithData(t, "assistant", "data: {access: pass}", "")}
+	svcMod := Instance{"summary", mustYAMLWithData(t, "summary", "data: {access: service}", "")}
+	chanMod := Instance{"tg", mustYAML(t, "tg", "provides:\n  rpc: [{interface: channel.v1, methods: [capabilities]}]\n")}
+	ownerMod := Instance{"raw", mustYAMLWithData(t, "raw", "data: {access: none, owner: true}", "")}
+	all := []Instance{passMod, svcMod, chanMod, ownerMod}
+
+	if got := Rights(passMod, all); !slices.Contains(got.Publish, "rpc.gate.v1.pass.issue") || !slices.Contains(got.Publish, "rpc.gate.v1.places.list") || slices.Contains(got.Publish, "rpc.gate.v1.pass.service") {
+		t.Fatalf("passMod gate rights: %v", got.Publish)
+	}
+	if got := Rights(svcMod, all); !slices.Contains(got.Publish, "rpc.gate.v1.pass.service") || slices.Contains(got.Publish, "rpc.gate.v1.pass.issue") {
+		t.Fatalf("svcMod gate rights: %v", got.Publish)
+	}
+	if got := Rights(chanMod, all); !slices.Contains(got.Publish, "rpc.gate.v1.places.list") || slices.Contains(got.Publish, "rpc.gate.v1.pass.issue") {
+		t.Fatalf("chanMod gate rights: %v", got.Publish)
+	}
+	gatePerms := GatePermissions(all)
+	if !slices.Contains(gatePerms.Publish, "sys.raw.canary") || slices.Contains(gatePerms.Publish, "sys.summary.canary") {
+		t.Fatalf("gate canary publish rights: %v", gatePerms.Publish)
+	}
+	if !slices.Contains(gatePerms.Publish, "evt.audit.pass.v1.gate") || !slices.Contains(gatePerms.Publish, "rpc.core.v1.instances.list") {
+		t.Fatalf("gate audit/core rights: %v", gatePerms.Publish)
+	}
+	if !slices.Contains(gatePerms.Subscribe, "_INBOX.gate.>") || !slices.Contains(gatePerms.Subscribe, "rpc.gate.v1.pass.issue gate.v1") {
+		t.Fatalf("gate subscribe rights: %v", gatePerms.Subscribe)
 	}
 }

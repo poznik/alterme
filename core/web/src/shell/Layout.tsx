@@ -1,10 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { NavLink, Outlet } from "react-router";
-import { errorMessage, logout, type Account } from "../api";
+import { errorMessage, fetchCoreInfo, logout, type Account } from "../api";
 
-const sections = [
+const sectionsBefore = [
   { to: "/health", title: "Здоровье" },
   { to: "/modules", title: "Модули" },
+];
+
+const sectionsAfter = [
   { to: "/catalog", title: "Каталог" },
   { to: "/settings", title: "Настройки" },
   { to: "/docs", title: "Документация" },
@@ -12,6 +15,15 @@ const sections = [
 
 export function Layout({ account, onSignedOut }: { account: Account; onSignedOut: () => void }) {
   const [error, setError] = useState<string | null>(null);
+  const [uiPort, setUiPort] = useState<number | undefined>();
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    fetchCoreInfo(ctrl.signal)
+      .then((info) => setUiPort(info.uiPort))
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, []);
 
   async function signOut() {
     try {
@@ -22,12 +34,24 @@ export function Layout({ account, onSignedOut }: { account: Account; onSignedOut
     }
   }
 
+  const gateHref = uiPort ? `https://${window.location.hostname}:${uiPort}/ui/gate/` : null;
+
   return (
     <div className="shell">
       <nav className="nav" aria-label="Разделы">
         <div className="brand">AlterMe</div>
         <ul>
-          {sections.map((s) => (
+          {sectionsBefore.map((s) => (
+            <li key={s.to}>
+              <NavLink to={s.to}>{s.title}</NavLink>
+            </li>
+          ))}
+          {gateHref && (
+            <li>
+              <a href={gateHref}>Доступ</a>
+            </li>
+          )}
+          {sectionsAfter.map((s) => (
             <li key={s.to}>
               <NavLink to={s.to}>{s.title}</NavLink>
             </li>

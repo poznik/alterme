@@ -26,8 +26,8 @@ type Permissions struct {
 
 var instanceRe = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 
-// Reserved instance names: the core's own inbox and the system area.
-var reserved = map[string]bool{"core": true, "sys": true}
+// Reserved instance names: the core's own inbox, the system area and the gatekeeper.
+var reserved = map[string]bool{"core": true, "sys": true, "gate": true}
 
 // MaxInstanceName is the longest instance name.
 const MaxInstanceName = 24
@@ -77,6 +77,12 @@ func Bucket(instance string) string { return "in-" + instance }
 
 // DeadLetterStream holds dead letters of every instance.
 const DeadLetterStream = "DEAD_LETTER"
+
+// GateStream holds pass audit events published by the gatekeeper.
+const GateStream = "AUDIT_PASS_V1"
+
+// GateSubjects are the subjects of the pass audit stream.
+var GateSubjects = []string{"evt.audit.pass.v1.*"}
 
 // providesMethod reports whether m answers method of iface.
 func (m *Manifest) providesMethod(iface, method string) bool {
@@ -189,6 +195,53 @@ func Rights(self Instance, all []Instance) Permissions {
 		pub["$O."+Bucket(r)+".>"] = true
 		pub["$JS.API.STREAM.INFO.OBJ_"+Bucket(r)] = true
 	}
+	// Gatekeeper rights are derived from the manifest without uses.rpc: gate.v1.
+	pub["rpc.gate.v1.keys"] = true
+	switch m.Data.Access {
+	case "pass":
+		pub["rpc.gate.v1.pass.issue"] = true
+		pub["rpc.gate.v1.places.list"] = true
+	case "service":
+		pub["rpc.gate.v1.pass.service"] = true
+	}
+	if m.providesInterface("channel.v1") {
+		pub["rpc.gate.v1.places.list"] = true
+	}
+	return Permissions{Publish: sortedKeys(pub), Subscribe: sortedKeys(sub), AllowResponses: true}
+}
+
+// GatePermissions returns the exact bus permissions of the gatekeeper system container.
+func GatePermissions(all []Instance) Permissions {
+	pub := map[string]bool{
+		"sys.gate.>":                          true,
+		EventSubject("audit.pass.v1", "gate"): true,
+		"rpc.core.v1.instances.list":          true,
+	}
+	for _, inst := range all {
+		if inst.Manifest != nil && inst.Manifest.Data.Owner {
+			pub["sys."+inst.Name+".canary"] = true
+		}
+	}
+	sub := map[string]bool{
+		"_INBOX.gate.>": true,
+		"sys.gate.>":    true,
+	}
+	for _, method := range []string{
+		"keys",
+		"pass.issue",
+		"pass.service",
+		"places.list",
+		"admin.sync-instances",
+		"admin.spheres",
+		"admin.service-get",
+		"admin.service-set",
+		"admin.instance-usage",
+		"admin.status",
+	} {
+		subj := rpcSubject("gate.v1", method)
+		sub[subj+" gate.v1"] = true
+		sub[subj+".gate"] = true
+	}
 	return Permissions{Publish: sortedKeys(pub), Subscribe: sortedKeys(sub), AllowResponses: true}
 }
 
@@ -280,6 +333,9 @@ func Consent(m *Manifest) []Line {
 		add("data", "Читает данные без человека — служебным пропуском на сферы, которые выберет оператор")
 	default:
 		add("data", "Данные пользователя не читает")
+	}
+	if m.Data.Owner {
+		add("data", "Хранит записи со сферами (участвует в проверке канарейкой)")
 	}
 	if len(m.Network.Internet) > 0 {
 		add("network", "Выходит в интернет; заявлено: %s. Адреса пока не ограничиваются", strings.Join(m.Network.Internet, ", "))
