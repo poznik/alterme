@@ -21,6 +21,11 @@ allow list: the GitHub merge button signs with the account's primary address. Th
 allow list, one address per line, also lives outside the repository, first found
 wins: $ALTERME_ALLOWED_EMAILS (content), $ALTERME_ALLOWED_EMAILS_FILE (path),
 ~/.config/alterme/allowed-emails.txt.
+
+A Co-authored-by trailer of a commit message counts as a commit identity: with a
+noreply or allowed address, the denylist does not apply to that line. The GitHub
+merge button writes the author's name there, the name the author field of every
+commit carries anyway.
 """
 import argparse
 import os
@@ -39,6 +44,7 @@ SECRET_RULES = [
     ("google api key", r"\bAIza[0-9A-Za-z_-]{35}\b"),
     ("password assignment", r"(?i)\b(?:password|passwd|pwd)\s*[:=]\s*['\"][^'\"\s]{6,}['\"]"),
 ]
+TRAILER = re.compile(r"^\s*co-authored-by:[^<]*<([^<>\s]+)>\s*$", re.I)
 NOREPLY = re.compile(r"(@users\.noreply\.github\.com|^noreply@github\.com)$", re.I)
 SELF = "tools/check_private.py"  # contains secret patterns by design
 EXCEPTIONS = Path(__file__).with_name("identity-exceptions.txt")
@@ -95,7 +101,15 @@ def identity_exceptions() -> set[str]:
     return {line.lower() for line in lines if line}
 
 
-def scan(name: str, data: bytes, deny: list[re.Pattern]) -> list[str]:
+def accepted_trailer(line: str, allowed: set[str]) -> bool:
+    """A Co-authored-by line whose address passes as a commit identity."""
+    m = TRAILER.match(line)
+    return bool(m) and identity_ok(m.group(1), allowed)
+
+
+def scan(name: str, data: bytes, deny: list[re.Pattern], trailers: set[str] | None = None) -> list[str]:
+    """Findings in data. trailers, for commit messages: the allowed addresses
+    whose Co-authored-by lines skip the denylist."""
     if b"\0" in data[:8192]:
         return []  # binary
     text = data.decode("utf-8", errors="replace")
@@ -105,6 +119,8 @@ def scan(name: str, data: bytes, deny: list[re.Pattern]) -> list[str]:
             for rule, pattern in SECRET_RULES:
                 if re.search(pattern, line):
                     found.append(f"{name}:{no}: секрет ({rule})")
+        if trailers is not None and accepted_trailer(line, trailers):
+            continue
         for i, rx in enumerate(deny, 1):
             if rx.search(line):
                 found.append(f"{name}:{no}: стоп-список, правило {i}")
@@ -133,7 +149,7 @@ def main() -> int:
     allowed_emails = load_allowed_emails()
     found: list[str] = []
     if a.message:
-        found += scan("сообщение коммита", Path(a.message).read_bytes(), deny)
+        found += scan("сообщение коммита", Path(a.message).read_bytes(), deny, allowed_emails)
     elif a.staged:
         email = git("config", "user.email").decode().strip()
         if not identity_ok(email, allowed_emails):
@@ -153,7 +169,7 @@ def main() -> int:
             for email in {author, committer}:
                 if sha.lower() not in allowed and not identity_ok(email, allowed_emails):
                     found.append(f"коммит {sha[:10]}: адрес автора или коммитера не noreply и не разрешён")
-            found += scan(f"коммит {sha[:10]}", body.encode(), deny)
+            found += scan(f"коммит {sha[:10]}", body.encode(), deny, allowed_emails)
 
     for line in found:
         print(line, file=sys.stderr)
