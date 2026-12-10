@@ -29,7 +29,7 @@ SECRET_RULES = [
     ("github token", r"\bgh[pousr]_[A-Za-z0-9]{36,}\b"),
     ("openai/anthropic/deepseek key", r"\bsk-(?:ant-)?[A-Za-z0-9_-]{20,}"),
     ("slack token", r"\bxox[baprs]-[A-Za-z0-9-]{10,}"),
-    ("telegram bot token", r"\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b"),
+    ("telegram bot token", r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b"),
     ("google api key", r"\bAIza[0-9A-Za-z_-]{35}\b"),
     ("password assignment", r"(?i)\b(?:password|passwd|pwd)\s*[:=]\s*['\"][^'\"\s]{6,}['\"]"),
 ]
