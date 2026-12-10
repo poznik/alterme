@@ -15,6 +15,12 @@ Modes:
   --all               every tracked file, every commit message and author (CI)
 Denylist source, first found wins: $ALTERME_DENYLIST (content),
 $ALTERME_DENYLIST_FILE (path), ~/.config/alterme/denylist.txt.
+
+Commit identities must be GitHub noreply addresses, or addresses from the owner's
+allow list: the GitHub merge button signs with the account's primary address. The
+allow list, one address per line, also lives outside the repository, first found
+wins: $ALTERME_ALLOWED_EMAILS (content), $ALTERME_ALLOWED_EMAILS_FILE (path),
+~/.config/alterme/allowed-emails.txt.
 """
 import argparse
 import os
@@ -66,6 +72,22 @@ def load_denylist() -> list[re.Pattern] | None:
     return rules
 
 
+def load_allowed_emails() -> set[str]:
+    text = os.environ.get("ALTERME_ALLOWED_EMAILS")
+    if not text:
+        path = os.environ.get("ALTERME_ALLOWED_EMAILS_FILE") or Path.home() / ".config/alterme/allowed-emails.txt"
+        path = Path(path)
+        if not path.is_file():
+            return set()
+        text = path.read_text(encoding="utf-8")
+    lines = (line.split("#", 1)[0].strip().lower() for line in text.splitlines())
+    return {line for line in lines if line}
+
+
+def identity_ok(email: str, allowed: set[str]) -> bool:
+    return bool(NOREPLY.search(email)) or email.strip().lower() in allowed
+
+
 def identity_exceptions() -> set[str]:
     if not EXCEPTIONS.is_file():
         return set()
@@ -108,13 +130,14 @@ def main() -> int:
         print("Предупреждение: стоп-список не задан, проверяются только секреты.", file=sys.stderr)
         deny = []
 
+    allowed_emails = load_allowed_emails()
     found: list[str] = []
     if a.message:
         found += scan("сообщение коммита", Path(a.message).read_bytes(), deny)
     elif a.staged:
         email = git("config", "user.email").decode().strip()
-        if not NOREPLY.search(email):
-            found.append("user.email: нужен адрес …@users.noreply.github.com (см. AGENTS.md)")
+        if not identity_ok(email, allowed_emails):
+            found.append("user.email: нужен адрес …@users.noreply.github.com или разрешённый (см. AGENTS.md)")
         names = git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z").decode().split("\0")
         for name in filter(None, names):
             found += scan(name, name.encode(), deny)
@@ -128,8 +151,8 @@ def main() -> int:
         for entry in filter(None, (e.strip() for e in log.split("\x01"))):
             sha, author, committer, body = entry.split("\0", 3)
             for email in {author, committer}:
-                if sha.lower() not in allowed and not NOREPLY.search(email):
-                    found.append(f"коммит {sha[:10]}: адрес автора или коммитера не noreply")
+                if sha.lower() not in allowed and not identity_ok(email, allowed_emails):
+                    found.append(f"коммит {sha[:10]}: адрес автора или коммитера не noreply и не разрешён")
             found += scan(f"коммит {sha[:10]}", body.encode(), deny)
 
     for line in found:
