@@ -2,10 +2,12 @@
 # Smoke test of an installation: the proxy and the core from the image, HTTPS,
 # the one-time code, registration once, NATS and Postgres brought up by the
 # core, and NATS started again after docker kill with the incident logged.
-# Usage: tools/smoke-core.sh <image-tag>   (builds core/ into that tag first)
+# Usage: tools/smoke-core.sh <image-tag> [--no-build]
+# Builds core/ for amd64 into that tag first; --no-build uses the tag as it is.
 set -eu
 
 tag=${1:?image tag}
+build=${2:-}
 i=alterme-smoke
 port=${SMOKE_PORT:-8443}
 base=https://localhost:$port
@@ -37,7 +39,11 @@ wait_for() {
   return 1
 }
 
-docker buildx build --load --platform linux/amd64 -t "$tag" core
+case "$build" in
+--no-build) docker image inspect "$tag" >/dev/null || fail "no image $tag" ;;
+"") docker buildx build --load --platform linux/amd64 -t "$tag" core ;;
+*) echo "usage: $0 <image-tag> [--no-build]" >&2; exit 2 ;;
+esac
 "$here/dev-up.sh" "$tag" "$i" "$port"
 
 wait_for 30 curl -ksf "$base/api/health" || fail "core did not answer"
