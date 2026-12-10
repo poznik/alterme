@@ -88,6 +88,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>10.12</td><td>Контракт шины (<a href="contracts/bus.md">bus.md</a>): адреса <code>evt.</code> / <code>rpc.</code> / <code>sys.</code> с версией в адресе и без личных данных; конверт CloudEvents в заголовках NATS, тело JSON + JSON Schema; сферы и пропуск — заголовками; доставка «хотя бы раз» с идемпотентностью; долгое — заданием и событием; мёртвые письма видны в ядре; большие данные — ссылкой на хранилище объектов.</td></tr>
 <tr><td>10.12</td><td>Манифест (<a href="contracts/manifest.md">manifest.md</a>): <code>alterme.yaml</code> в исходниках, в образе и в каталоге со сверкой; права на шине выводятся из <code>provides</code> / <code>uses</code>; доступ к данным <code>none</code> / <code>pass</code> / <code>service</code>, сферы служебного выбирает оператор; настройки по JSON Schema с горячей перезагрузкой, секреты файлами; пульс раз в 30 с; расширение прав — повторное согласие.</td></tr>
 <tr><td>10.12</td><td>Пропуск (<a href="contracts/pass.md">pass.md</a>): JWT с Ed25519 на 5 минут без отзыва, привязан к экземпляру-предъявителю; чтение — пересечение прав участников места, запись — сферы рубрики, действия — по правам участника; запись видна, только если все её сферы в пропуске; служебный пропуск — на сферы, выбранные оператором; набор сфер задаёт оператор; журнал выдач, канарейки в SDK и живая раз в сутки.</td></tr>
+<tr><td>10.12</td><td>Сырьё (<a href="contracts/raw.md">raw.md</a>): источники деревом с наследованием сферы и режима, новый — «читать» со сферой сборщика до подтверждения; «не собирать» удаляет историю после снимка и подтверждения; записи четырёх видов, правки и удаления — версиями; события о сохранении без содержимого, содержимое — только запросом с пропуском; вложения сырьё забирает себе; сборщик сверяется с реестром до сбора.</td></tr>
 </table></div>
 
 <h2>Структура</h2>
@@ -145,6 +146,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>13 <span class="tag ok">решён</span></td><td><b>Контракт шины</b> — <a href="contracts/bus.md">contracts/bus.md</a>.</td></tr>
 <tr><td>14 <span class="tag ok">решён</span></td><td><b>Манифест и жизнь экземпляра</b> — <a href="contracts/manifest.md">contracts/manifest.md</a>.</td></tr>
 <tr><td>15 <span class="tag ok">решён</span></td><td><b>Пропуск</b> — <a href="contracts/pass.md">contracts/pass.md</a>.</td></tr>
+<tr><td>16 <span class="tag ok">решён</span></td><td><b>Сырьё <code>raw.v1</code></b> — <a href="contracts/raw.md">contracts/raw.md</a>.</td></tr>
 <tr><td>7 <span class="tag ok">решён</span></td><td><b>СУБД.</b> Postgres, см. решения.</td></tr>
 </table></div>
 
