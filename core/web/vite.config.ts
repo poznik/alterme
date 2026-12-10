@@ -4,5 +4,6 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   plugins: [react()],
   build: { outDir: "dist", emptyOutDir: true },
-  server: { proxy: { "/api": "http://localhost:8080" } },
+  // The core serves only HTTPS with a self-signed certificate.
+  server: { proxy: { "/api": { target: "https://localhost:8443", secure: false } } },
 });

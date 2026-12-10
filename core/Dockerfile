@@ -8,21 +8,26 @@ RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS core
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS core
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
 WORKDIR /src
-COPY go.mod ./
+COPY go.mod go.sum ./
+RUN go mod download
 COPY cmd/ cmd/
 COPY internal/ internal/
 COPY --from=web /src/web/dist/ internal/webui/dist/
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=$VERSION" \
     -o /out/alterme-core ./cmd/alterme-core
+# distroless has no shell: create the data directory here and copy it over.
+RUN mkdir -p /out/data
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=core /out/alterme-core /alterme-core
+# A fresh named volume mounted at /data takes this owner.
+COPY --from=core --chown=65532:65532 /out/data /data
 USER nonroot:nonroot
-EXPOSE 8080
+EXPOSE 8443
 ENTRYPOINT ["/alterme-core"]

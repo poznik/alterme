@@ -1,0 +1,162 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func openTemp(t *testing.T) (*Store, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "core.db")
+	s, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s, path
+}
+
+func TestMigrateEmptyAndReopen(t *testing.T) {
+	ctx := context.Background()
+	s, path := openTemp(t)
+	want, err := loadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := s.version(ctx); v != len(want) {
+		t.Fatalf("version = %d, want %d", v, len(want))
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer func() { _ = again.Close() }()
+	if v, _ := again.version(ctx); v != len(want) {
+		t.Fatalf("version after reopen = %d", v)
+	}
+}
+
+func TestRefusesNewerDatabase(t *testing.T) {
+	ctx := context.Background()
+	s, path := openTemp(t)
+	if _, err := s.db.ExecContext(ctx, "PRAGMA user_version = 999"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(ctx, path); !errors.Is(err, ErrTooNew) {
+		t.Fatalf("err = %v, want ErrTooNew", err)
+	}
+}
+
+func TestOneOwnerBySchema(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTemp(t)
+	insert := func(login string) error {
+		_, err := s.db.ExecContext(ctx,
+			`INSERT INTO accounts (login, role, password_hash, created_at, password_at) VALUES (?, 'owner', 'x', 0, 0)`, login)
+		return err
+	}
+	if err := insert("alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := insert("bob"); err == nil {
+		t.Fatal("second owner inserted")
+	}
+}
+
+func TestRegisterOwner(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTemp(t)
+	now := time.Unix(1_765_000_000, 0).UTC()
+	code := []byte("code-hash")
+
+	if err := s.ReplaceSetupCode(ctx, code, now); err != nil {
+		t.Fatal(err)
+	}
+	acc := Account{Login: "alice", PasswordHash: "h", CreatedAt: now, PasswordAt: now}
+	key := SnapshotKey{PublicKey: []byte("pub"), KDF: "kdf", CreatedAt: now}
+	sess := Session{TokenHash: []byte("t1"), CreatedAt: now, SeenAt: now}
+
+	if _, err := s.RegisterOwner(ctx, []byte("wrong"), acc, key, sess); !errors.Is(err, ErrBadCode) {
+		t.Fatalf("wrong code: err = %v", err)
+	}
+	got, err := s.RegisterOwner(ctx, code, acc, key, sess)
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if got.Role != RoleOwner || got.ID == 0 {
+		t.Fatalf("account = %+v", got)
+	}
+	if _, err := s.RegisterOwner(ctx, code, Account{Login: "bob"}, key, Session{TokenHash: []byte("t2")}); !errors.Is(err, ErrOwnerExists) {
+		t.Fatalf("second register: err = %v", err)
+	}
+	if ok, _ := s.CheckSetupCode(ctx, code); ok {
+		t.Fatal("setup code survived registration")
+	}
+	if err := s.ReplaceSetupCode(ctx, code, now); !errors.Is(err, ErrOwnerExists) {
+		t.Fatalf("new code after owner: err = %v", err)
+	}
+
+	sessGot, accGot, err := s.SessionAccount(ctx, []byte("t1"))
+	if err != nil || accGot.Login != "alice" || !sessGot.CreatedAt.Equal(now) {
+		t.Fatalf("session = %+v, %+v, %v", sessGot, accGot, err)
+	}
+	k, err := s.SnapshotKey(ctx)
+	if err != nil || string(k.PublicKey) != "pub" {
+		t.Fatalf("snapshot key = %+v, %v", k, err)
+	}
+}
+
+func TestSessions(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTemp(t)
+	now := time.Unix(1_765_000_000, 0).UTC()
+	if err := s.ReplaceSetupCode(ctx, []byte("c"), now); err != nil {
+		t.Fatal(err)
+	}
+	acc, err := s.RegisterOwner(ctx, []byte("c"),
+		Account{Login: "alice", PasswordHash: "h", CreatedAt: now, PasswordAt: now},
+		SnapshotKey{PublicKey: []byte("p"), KDF: "k", CreatedAt: now},
+		Session{TokenHash: []byte("a"), CreatedAt: now, SeenAt: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tok := range []string{"b", "c"} {
+		if err := s.CreateSession(ctx, Session{TokenHash: []byte(tok), AccountID: acc.ID, CreatedAt: now, SeenAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := s.UpdatePassword(ctx, acc.ID, "h2", now, []byte("a")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.SessionAccount(ctx, []byte("b")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other session after password change: %v", err)
+	}
+	_, a, err := s.SessionAccount(ctx, []byte("a"))
+	if err != nil || a.PasswordHash != "h2" {
+		t.Fatalf("kept session: %+v, %v", a, err)
+	}
+
+	later := now.Add(time.Hour)
+	if err := s.TouchSession(ctx, []byte("a"), later); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.DeleteExpiredSessions(ctx, now.Add(time.Minute), now.Add(-time.Hour))
+	if err != nil || n != 0 {
+		t.Fatalf("expired = %d, %v", n, err)
+	}
+	n, err = s.DeleteExpiredSessions(ctx, later.Add(time.Minute), now.Add(-time.Hour))
+	if err != nil || n != 1 {
+		t.Fatalf("expired = %d, %v", n, err)
+	}
+}

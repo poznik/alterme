@@ -1,75 +1,342 @@
 package server
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	"github.com/poznik/alterme/core/internal/auth"
+	"github.com/poznik/alterme/core/internal/store"
 )
 
-func TestHealth(t *testing.T) {
-	rec := httptest.NewRecorder()
-	New("1.2.3", nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+const (
+	alicePassword    = "correct horse battery staple"
+	aliceSnapshotPwd = "another long passphrase here"
+)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
+type env struct {
+	srv  *httptest.Server
+	auth *auth.Service
+	t    *testing.T
+}
+
+func newEnv(t *testing.T, web fs.FS) *env {
+	t.Helper()
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "core.db"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
-		t.Fatalf("content type = %q", ct)
+	t.Cleanup(func() { _ = st.Close() })
+	cheap := auth.Params{Memory: 1024, Time: 1, Threads: 1}
+	svc := auth.NewService(st, auth.Config{PasswordParams: cheap, SnapshotParams: cheap})
+	h := New(Config{
+		Version:   "1.2.3",
+		StartedAt: time.Unix(1_765_000_000, 0),
+		Web:       web,
+		Auth:      svc,
+		Limiter:   auth.NewLimiter(time.Now),
+	})
+	srv := httptest.NewTLSServer(h)
+	t.Cleanup(srv.Close)
+	return &env{srv: srv, auth: svc, t: t}
+}
+
+// client returns a browser-like client with its own cookie jar.
+func (e *env) client() *http.Client {
+	c := *e.srv.Client() // a copy: the server hands out one shared client
+	jar, _ := cookiejar.New(nil)
+	c.Jar = jar
+	return &c
+}
+
+type reply struct {
+	status int
+	header http.Header
+	body   map[string]any
+	raw    string
+}
+
+func (e *env) do(c *http.Client, method, path string, body any, headers ...string) reply {
+	e.t.Helper()
+	var rd io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
 	}
-	var got Health
-	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
-		t.Fatalf("decode: %v", err)
+	req, err := http.NewRequest(method, e.srv.URL+path, rd)
+	if err != nil {
+		e.t.Fatal(err)
 	}
-	if got != (Health{Status: "ok", Version: "1.2.3"}) {
-		t.Fatalf("health = %+v", got)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(resp.Body)
+	r := reply{status: resp.StatusCode, header: resp.Header, raw: string(raw)}
+	_ = json.Unmarshal(raw, &r.body)
+	return r
+}
+
+func (e *env) register(c *http.Client) {
+	e.t.Helper()
+	code, err := e.auth.IssueSetupCode(context.Background())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	r := e.do(c, "POST", "/api/setup", map[string]string{
+		"code": code, "login": "alice", "password": alicePassword, "snapshot_password": aliceSnapshotPwd,
+	})
+	if r.status != http.StatusCreated {
+		e.t.Fatalf("setup = %d %s", r.status, r.raw)
 	}
 }
 
-func TestHealthRejectsPost(t *testing.T) {
-	rec := httptest.NewRecorder()
-	New("dev", nil).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/health", nil))
-
-	if rec.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("status = %d, want 405", rec.Code)
+func TestHealthIsPublicAndBare(t *testing.T) {
+	e := newEnv(t, nil)
+	r := e.do(e.client(), "GET", "/api/health", nil)
+	if r.status != http.StatusOK || r.raw != "{\"status\":\"ok\"}\n" {
+		t.Fatalf("health = %d %q", r.status, r.raw)
+	}
+	if r.header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("cache-control = %q", r.header.Get("Cache-Control"))
 	}
 }
 
-func TestServesWebIndex(t *testing.T) {
-	web := fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>AlterMe</title>")}}
-	rec := httptest.NewRecorder()
-	New("dev", web).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+func TestSetupNeedsCodeAndWorksOnce(t *testing.T) {
+	e := newEnv(t, nil)
+	c := e.client()
+	if r := e.do(c, "GET", "/api/session", nil); r.body["state"] != "setup" {
+		t.Fatalf("state = %v", r.body)
+	}
 
-	body, _ := io.ReadAll(rec.Body)
-	if rec.Code != http.StatusOK || !strings.Contains(string(body), "AlterMe") {
-		t.Fatalf("status = %d, body = %q", rec.Code, body)
+	form := map[string]string{"login": "alice", "password": alicePassword, "snapshot_password": aliceSnapshotPwd}
+	if r := e.do(c, "POST", "/api/setup", form); r.status != http.StatusForbidden || r.body["error"] != "bad_code" {
+		t.Fatalf("without code = %d %s", r.status, r.raw)
+	}
+	code, err := e.auth.IssueSetupCode(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	form["code"] = "AAAA-AAAA-AAAA-AAAA"
+	if r := e.do(c, "POST", "/api/setup", form); r.status != http.StatusForbidden {
+		t.Fatalf("wrong code = %d %s", r.status, r.raw)
+	}
+	if r := e.do(c, "GET", "/api/session", nil); r.body["state"] != "setup" {
+		t.Fatalf("owner appeared without the code: %v", r.body)
+	}
+
+	form["code"] = strings.ToLower(code)
+	r := e.do(c, "POST", "/api/setup", form)
+	if r.status != http.StatusCreated {
+		t.Fatalf("setup = %d %s", r.status, r.raw)
+	}
+	cookie := r.header.Get("Set-Cookie")
+	for _, part := range []string{CookieName + "=", "Path=/", "HttpOnly", "Secure", "SameSite=Strict", "Max-Age=7776000"} {
+		if !strings.Contains(cookie, part) {
+			t.Errorf("cookie %q lacks %q", cookie, part)
+		}
+	}
+	if r := e.do(c, "GET", "/api/session", nil); r.body["state"] != "ok" {
+		t.Fatalf("after setup state = %v", r.body)
+	}
+
+	if r := e.do(e.client(), "POST", "/api/setup", form); r.status != http.StatusConflict || r.body["error"] != "owner_exists" {
+		t.Fatalf("second setup = %d %s", r.status, r.raw)
+	}
+}
+
+func TestSetupValidation(t *testing.T) {
+	e := newEnv(t, nil)
+	code, _ := e.auth.IssueSetupCode(context.Background())
+	r := e.do(e.client(), "POST", "/api/setup", map[string]string{
+		"code": code, "login": "alice", "password": alicePassword, "snapshot_password": alicePassword,
+	})
+	if r.status != http.StatusBadRequest || r.body["error"] != "same_passwords" {
+		t.Fatalf("same passwords = %d %s", r.status, r.raw)
+	}
+}
+
+func TestSessionGuardsAPI(t *testing.T) {
+	e := newEnv(t, nil)
+	owner := e.client()
+	e.register(owner)
+	stranger := e.client()
+
+	if r := e.do(stranger, "GET", "/api/session", nil); r.body["state"] != "login" {
+		t.Fatalf("stranger state = %v", r.body)
+	}
+	for _, path := range []string{"/api/core", "/api/anything"} {
+		if r := e.do(stranger, "GET", path, nil); r.status != http.StatusUnauthorized {
+			t.Errorf("%s without session = %d", path, r.status)
+		}
+	}
+	if r := e.do(owner, "GET", "/api/anything", nil); r.status != http.StatusNotFound {
+		t.Errorf("unknown path with session = %d", r.status)
+	}
+	r := e.do(owner, "GET", "/api/core", nil)
+	if r.status != http.StatusOK || r.body["version"] != "1.2.3" || r.body["started_at"] != "2025-12-06T05:46:40Z" {
+		t.Fatalf("core = %d %s", r.status, r.raw)
+	}
+}
+
+func TestLoginLogout(t *testing.T) {
+	e := newEnv(t, nil)
+	e.register(e.client())
+	c := e.client()
+
+	if r := e.do(c, "POST", "/api/login", map[string]string{"login": "alice", "password": "wrong password!"}); r.status != http.StatusUnauthorized {
+		t.Fatalf("wrong password = %d", r.status)
+	}
+	r := e.do(c, "POST", "/api/login", map[string]string{"login": "alice", "password": alicePassword})
+	if r.status != http.StatusOK || r.body["account"].(map[string]any)["login"] != "alice" {
+		t.Fatalf("login = %d %s", r.status, r.raw)
+	}
+	if r := e.do(c, "GET", "/api/core", nil); r.status != http.StatusOK {
+		t.Fatalf("core after login = %d", r.status)
+	}
+	if r := e.do(c, "POST", "/api/logout", nil); r.status != http.StatusNoContent {
+		t.Fatalf("logout = %d", r.status)
+	}
+	if r := e.do(c, "GET", "/api/core", nil); r.status != http.StatusUnauthorized {
+		t.Fatalf("core after logout = %d", r.status)
+	}
+}
+
+func TestPasswordChangeAndLogoutAll(t *testing.T) {
+	e := newEnv(t, nil)
+	first := e.client()
+	e.register(first)
+	second := e.client()
+	e.do(second, "POST", "/api/login", map[string]string{"login": "alice", "password": alicePassword})
+
+	if r := e.do(first, "POST", "/api/password", map[string]string{"current": "wrong password!", "new": "a brand new passphrase"}); r.status != http.StatusForbidden {
+		t.Fatalf("wrong current = %d %s", r.status, r.raw)
+	}
+	if r := e.do(first, "POST", "/api/password", map[string]string{"current": alicePassword, "new": "a brand new passphrase"}); r.status != http.StatusNoContent {
+		t.Fatalf("change = %d %s", r.status, r.raw)
+	}
+	if r := e.do(second, "GET", "/api/core", nil); r.status != http.StatusUnauthorized {
+		t.Fatalf("other session after change = %d", r.status)
+	}
+	if r := e.do(first, "POST", "/api/logout-all", nil); r.status != http.StatusNoContent {
+		t.Fatalf("logout-all = %d", r.status)
+	}
+	if r := e.do(first, "GET", "/api/core", nil); r.status != http.StatusUnauthorized {
+		t.Fatalf("after logout-all = %d", r.status)
+	}
+}
+
+func TestBruteForcePause(t *testing.T) {
+	e := newEnv(t, nil)
+	e.register(e.client())
+	c := e.client()
+	bad := map[string]string{"login": "alice", "password": "wrong password!"}
+	for i := range 5 {
+		if r := e.do(c, "POST", "/api/login", bad); r.status != http.StatusUnauthorized {
+			t.Fatalf("attempt %d = %d", i+1, r.status)
+		}
+	}
+	r := e.do(c, "POST", "/api/login", map[string]string{"login": "alice", "password": alicePassword})
+	if r.status != http.StatusTooManyRequests || r.header.Get("Retry-After") == "" {
+		t.Fatalf("sixth attempt = %d, Retry-After %q", r.status, r.header.Get("Retry-After"))
+	}
+}
+
+func TestRejectsCrossOrigin(t *testing.T) {
+	e := newEnv(t, nil)
+	r := e.do(e.client(), "POST", "/api/login", map[string]string{"login": "alice", "password": alicePassword},
+		"Sec-Fetch-Site", "cross-site")
+	if r.status != http.StatusForbidden || r.body["error"] != "cross_origin" {
+		t.Fatalf("cross-site = %d %s", r.status, r.raw)
+	}
+	r = e.do(e.client(), "POST", "/api/login", map[string]string{"login": "alice", "password": alicePassword},
+		"Origin", "https://evil.example.com")
+	if r.status != http.StatusForbidden {
+		t.Fatalf("foreign origin = %d %s", r.status, r.raw)
+	}
+}
+
+func TestRequiresJSON(t *testing.T) {
+	e := newEnv(t, nil)
+	req, _ := http.NewRequest("POST", e.srv.URL+"/api/login", strings.NewReader("login=alice"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := e.client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("form body = %d", resp.StatusCode)
+	}
+}
+
+func TestStaticAndFallback(t *testing.T) {
+	web := fstest.MapFS{
+		"index.html":       {Data: []byte("<!doctype html><title>AlterMe</title><div id=\"root\"></div>")},
+		"assets/app-1.js":  {Data: []byte("console.log(1)")},
+		"favicon.svg":      {Data: []byte("<svg/>")},
+		"assets/style.css": {Data: []byte("body{}")},
+	}
+	e := newEnv(t, web)
+	c := e.client()
+
+	for _, path := range []string{"/", "/health", "/settings/password", "/index.html"} {
+		r := e.do(c, "GET", path, nil)
+		if r.status != http.StatusOK || !strings.Contains(r.raw, "id=\"root\"") {
+			t.Errorf("%s = %d %q", path, r.status, r.raw)
+		}
+		if r.header.Get("Cache-Control") != "no-cache" {
+			t.Errorf("%s cache-control = %q", path, r.header.Get("Cache-Control"))
+		}
+	}
+	r := e.do(c, "GET", "/assets/app-1.js", nil)
+	if r.status != http.StatusOK || r.raw != "console.log(1)" || !strings.Contains(r.header.Get("Cache-Control"), "immutable") {
+		t.Fatalf("asset = %d %q %q", r.status, r.raw, r.header.Get("Cache-Control"))
+	}
+	if r := e.do(c, "POST", "/", nil); r.status != http.StatusMethodNotAllowed {
+		t.Fatalf("POST / = %d", r.status)
 	}
 }
 
 func TestNoticeWithoutWebBuild(t *testing.T) {
-	rec := httptest.NewRecorder()
-	New("dev", fstest.MapFS{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-
-	body, _ := io.ReadAll(rec.Body)
-	if rec.Code != http.StatusOK || !strings.Contains(string(body), "не собран") {
-		t.Fatalf("status = %d, body = %q", rec.Code, body)
+	e := newEnv(t, fstest.MapFS{})
+	r := e.do(e.client(), "GET", "/", nil)
+	if r.status != http.StatusOK || !strings.Contains(r.raw, "не собран") {
+		t.Fatalf("status = %d, body = %q", r.status, r.raw)
 	}
 }
 
 func TestSecurityHeaders(t *testing.T) {
-	rec := httptest.NewRecorder()
-	New("dev", nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
-
+	e := newEnv(t, nil)
+	r := e.do(e.client(), "GET", "/api/health", nil)
 	for name, want := range map[string]string{
-		"X-Content-Type-Options": "nosniff",
-		"X-Frame-Options":        "DENY",
-		"Referrer-Policy":        "no-referrer",
+		"X-Content-Type-Options":  "nosniff",
+		"X-Frame-Options":         "DENY",
+		"Referrer-Policy":         "no-referrer",
+		"Content-Security-Policy": csp,
 	} {
-		if got := rec.Header().Get(name); got != want {
+		if got := r.header.Get(name); got != want {
 			t.Errorf("%s = %q, want %q", name, got, want)
 		}
+	}
+	if r.header.Get("Strict-Transport-Security") != "" {
+		t.Error("HSTS set with a self-signed certificate")
 	}
 }
