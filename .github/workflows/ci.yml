@@ -43,7 +43,7 @@ jobs:
             echo "core=$(match "$ci|^core/(cmd|internal)/|^core/go\.(mod|sum)$")"
             echo "web=$(match "$ci|^core/web/")"
             echo "sdk=$(match "$ci|^sdk/|^contracts/")"
-            echo "image=$(match "$ci|^core/|^tools/smoke-core\.sh$")"
+            echo "image=$(match "$ci|^core/|^tools/(smoke-core|dev-up|dev-down)\.sh$")"
           } | tee -a "$GITHUB_OUTPUT"
 
   core:
@@ -62,11 +62,13 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l cmd internal)" || { gofmt -l cmd internal; exit 1; }
       - name: vet
-        run: go vet ./cmd/... ./internal/...
+        run: go vet -tags docker ./cmd/... ./internal/...
       - name: staticcheck
-        run: go run honnef.co/go/tools/cmd/staticcheck@latest ./cmd/... ./internal/...
-      - name: test
-        run: go test -race ./cmd/... ./internal/...
+        run: go run honnef.co/go/tools/cmd/staticcheck@latest -tags docker ./cmd/... ./internal/...
+      # The docker tag adds tests against the runner's Docker daemon: the
+      # socket proxy and a NATS server reloading a rotated user.
+      - name: test (with Docker)
+        run: go test -race -tags docker ./cmd/... ./internal/...
 
   web:
     needs: changes

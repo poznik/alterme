@@ -17,6 +17,7 @@ import (
 
 	"github.com/poznik/alterme/core/internal/auth"
 	"github.com/poznik/alterme/core/internal/store"
+	"github.com/poznik/alterme/core/internal/system"
 )
 
 const (
@@ -32,6 +33,11 @@ type env struct {
 
 func newEnv(t *testing.T, web fs.FS) *env {
 	t.Helper()
+	return newEnvWith(t, web, nil)
+}
+
+func newEnvWith(t *testing.T, web fs.FS, comps Components) *env {
+	t.Helper()
 	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "core.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -40,11 +46,12 @@ func newEnv(t *testing.T, web fs.FS) *env {
 	cheap := auth.Params{Memory: 1024, Time: 1, Threads: 1}
 	svc := auth.NewService(st, auth.Config{PasswordParams: cheap, SnapshotParams: cheap})
 	h := New(Config{
-		Version:   "1.2.3",
-		StartedAt: time.Unix(1_765_000_000, 0),
-		Web:       web,
-		Auth:      svc,
-		Limiter:   auth.NewLimiter(time.Now),
+		Version:    "1.2.3",
+		StartedAt:  time.Unix(1_765_000_000, 0),
+		Web:        web,
+		Auth:       svc,
+		Limiter:    auth.NewLimiter(time.Now),
+		Components: comps,
 	})
 	srv := httptest.NewTLSServer(h)
 	t.Cleanup(srv.Close)
@@ -338,5 +345,64 @@ func TestSecurityHeaders(t *testing.T) {
 	}
 	if r.header.Get("Strict-Transport-Security") != "" {
 		t.Error("HSTS set with a self-signed certificate")
+	}
+}
+
+type fakeComponents struct{ limit, before int }
+
+func (f *fakeComponents) Statuses() []system.Status {
+	return []system.Status{
+		{Name: "docker", State: system.StateRunning, Health: system.HealthHealthy},
+		{Name: "nats", State: system.StateRestarting, Health: system.HealthUnknown, Message: "повторный запуск через 1s"},
+	}
+}
+
+func (f *fakeComponents) Events(_ context.Context, limit int, before int64) ([]store.ComponentEvent, error) {
+	f.limit, f.before = limit, int(before)
+	code := 137
+	return []store.ComponentEvent{{ID: 7, At: time.Unix(1_800_000_000, 0).UTC(), Component: "nats", Kind: "exited", ExitCode: &code}}, nil
+}
+
+func TestComponents(t *testing.T) {
+	comps := &fakeComponents{}
+	e := newEnvWith(t, nil, comps)
+	for _, path := range []string{"/api/components", "/api/components/events"} {
+		if r := e.do(e.client(), "GET", path, nil); r.status != http.StatusUnauthorized {
+			t.Errorf("%s without session = %d", path, r.status)
+		}
+	}
+	c := e.client()
+	e.register(c)
+
+	r := e.do(c, "GET", "/api/components", nil)
+	list, _ := r.body["components"].([]any)
+	if r.status != http.StatusOK || len(list) != 2 {
+		t.Fatalf("components = %d %s", r.status, r.raw)
+	}
+	if nats, _ := list[1].(map[string]any); nats["state"] != "restarting" || nats["name"] != "nats" {
+		t.Fatalf("nats = %v", list[1])
+	}
+
+	r = e.do(c, "GET", "/api/components/events?limit=10&before=99", nil)
+	evs, _ := r.body["events"].([]any)
+	if r.status != http.StatusOK || len(evs) != 1 || comps.limit != 10 || comps.before != 99 {
+		t.Fatalf("events = %d %s (limit %d before %d)", r.status, r.raw, comps.limit, comps.before)
+	}
+	ev, _ := evs[0].(map[string]any)
+	if ev["kind"] != "exited" || ev["exit_code"] != float64(137) || ev["at"] != "2027-01-15T08:00:00Z" {
+		t.Fatalf("event = %v", ev)
+	}
+	for _, q := range []string{"limit=0", "limit=500", "limit=x", "before=-1"} {
+		if r := e.do(c, "GET", "/api/components/events?"+q, nil); r.status != http.StatusBadRequest {
+			t.Errorf("%s = %d", q, r.status)
+		}
+	}
+
+	// Without a supervisor the lists are empty, not an error.
+	bare := newEnv(t, nil)
+	bc := bare.client()
+	bare.register(bc)
+	if r := bare.do(bc, "GET", "/api/components", nil); r.status != http.StatusOK || r.raw != "{\"components\":[]}\n" {
+		t.Fatalf("bare components = %d %q", r.status, r.raw)
 	}
 }

@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/poznik/alterme/core/internal/auth"
+	"github.com/poznik/alterme/core/internal/store"
+	"github.com/poznik/alterme/core/internal/system"
 )
 
 // CookieName is the session cookie. The __Host- prefix makes the browser
@@ -34,6 +36,14 @@ type Config struct {
 	Auth      *auth.Service
 	Limiter   *auth.Limiter
 	Logger    *slog.Logger
+	// Components reports the system components; nil shows none.
+	Components Components
+}
+
+// Components is the supervisor of the system components as the API sees it.
+type Components interface {
+	Statuses() []system.Status
+	Events(ctx context.Context, limit int, before int64) ([]store.ComponentEvent, error)
 }
 
 type handler struct {
@@ -56,6 +66,8 @@ func New(cfg Config) http.Handler {
 	mux.Handle("POST /api/logout-all", h.requireSession(h.logoutAll))
 	mux.Handle("POST /api/password", h.requireSession(h.password))
 	mux.Handle("GET /api/core", h.requireSession(h.core))
+	mux.Handle("GET /api/components", h.requireSession(h.components))
+	mux.Handle("GET /api/components/events", h.requireSession(h.componentEvents))
 	mux.Handle("/api/", h.requireSession(func(w http.ResponseWriter, _ *http.Request, _ session) {
 		writeError(w, http.StatusNotFound, "not_found", "Нет такого метода.")
 	}))
@@ -237,6 +249,43 @@ func (h *handler) core(w http.ResponseWriter, _ *http.Request, _ session) {
 		"version":    h.Version,
 		"started_at": h.StartedAt.UTC().Format(time.RFC3339),
 	})
+}
+
+func (h *handler) components(w http.ResponseWriter, _ *http.Request, _ session) {
+	list := []system.Status{}
+	if h.Components != nil {
+		list = h.Components.Statuses()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"components": list})
+}
+
+func (h *handler) componentEvents(w http.ResponseWriter, r *http.Request, _ session) {
+	limit, before := 50, int64(0)
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 200 {
+			writeError(w, http.StatusBadRequest, "bad_request", "limit — от 1 до 200.")
+			return
+		}
+		limit = n
+	}
+	if v := r.URL.Query().Get("before"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 1 {
+			writeError(w, http.StatusBadRequest, "bad_request", "before — номер события.")
+			return
+		}
+		before = n
+	}
+	events := []store.ComponentEvent{}
+	if h.Components != nil {
+		var err error
+		if events, err = h.Components.Events(r.Context(), limit, before); err != nil {
+			h.internal(w, r, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": events})
 }
 
 func (h *handler) limited(w http.ResponseWriter, ip string) bool {

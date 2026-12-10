@@ -1,0 +1,719 @@
+// Package system keeps the system components of an installation running:
+// the NATS bus and Postgres. It holds the desired state, brings Docker to it
+// through the socket proxy, watches Docker events, checks the components and
+// keeps an incident log for the Health page.
+package system
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/events"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/api/types/volume"
+
+	"github.com/poznik/alterme/core/internal/docker"
+	"github.com/poznik/alterme/core/internal/dockerproxy"
+	"github.com/poznik/alterme/core/internal/store"
+)
+
+// Docker is what the supervisor needs of the Engine API.
+type Docker interface {
+	Ping(ctx context.Context) error
+	ImageExists(ctx context.Context, ref string) (bool, error)
+	ImagePull(ctx context.Context, ref string) error
+	NetworkInspect(ctx context.Context, name string) (network.Inspect, error)
+	NetworkCreate(ctx context.Context, req network.CreateRequest) error
+	NetworkConnect(ctx context.Context, name, containerName string) error
+	VolumeCreate(ctx context.Context, req volume.CreateRequest) error
+	ContainerList(ctx context.Context, labels map[string]string) ([]container.Summary, error)
+	ContainerInspect(ctx context.Context, name string) (container.InspectResponse, error)
+	ContainerCreate(ctx context.Context, name string, req container.CreateRequest) (string, error)
+	ContainerStart(ctx context.Context, name string) error
+	ContainerWait(ctx context.Context, name string) (int64, error)
+	ContainerRemove(ctx context.Context, name string, force bool) error
+	Events(ctx context.Context, labels map[string]string, fn func(events.Message)) error
+}
+
+// Journal is the incident log.
+type Journal interface {
+	AddComponentEvent(ctx context.Context, e store.ComponentEvent) (int64, error)
+	HasComponentEvents(ctx context.Context, component string) (bool, error)
+	ComponentEvents(ctx context.Context, limit int, before int64) ([]store.ComponentEvent, error)
+	DeleteComponentEventsBefore(ctx context.Context, t time.Time) (int64, error)
+}
+
+// Component is a system component the supervisor keeps running.
+type Component interface {
+	Name() string
+	// Image is the image, pinned by digest.
+	Image() Image
+	// Volumes are the volumes the container mounts that the core creates.
+	Volumes() []string
+	// Spec is the container wanted, without the labels the supervisor adds.
+	Spec() container.CreateRequest
+	// Prepare runs on every pass before the container is looked at: it
+	// writes the files the component reads. running says whether the
+	// container runs now.
+	Prepare(ctx context.Context, running bool) error
+	// BeforeCreate runs right before the container is created.
+	BeforeCreate(ctx context.Context) error
+	// Check reports whether the running component works.
+	Check(ctx context.Context) error
+}
+
+// Component states shown on the Health page.
+const (
+	StateRunning     = "running"
+	StateStarting    = "starting"
+	StateRestarting  = "restarting"
+	StateFailing     = "failing"
+	StateStopped     = "stopped"
+	StateUnknown     = "unknown"
+	StateUnavailable = "unavailable" // Docker only
+)
+
+// Health of a running component.
+const (
+	HealthHealthy   = "healthy"
+	HealthUnhealthy = "unhealthy"
+	HealthUnknown   = "unknown"
+)
+
+// Kinds of incident log entries.
+const (
+	KindCreated      = "created"
+	KindMissing      = "missing"
+	KindRecreated    = "recreated"
+	KindRestarted    = "restarted"
+	KindStarted      = "started"
+	KindExited       = "exited"
+	KindOOM          = "oom"
+	KindFailing      = "failing"
+	KindUnhealthy    = "unhealthy"
+	KindHealthy      = "healthy"
+	KindReloaded     = "reloaded"
+	KindReloadFailed = "reload_failed"
+	KindUnavailable  = "unavailable"
+	KindAvailable    = "available"
+)
+
+// DockerComponent is the name of the Docker connection in states and the log.
+const DockerComponent = "docker"
+
+// Timing of the supervisor.
+const (
+	reconcileEvery = 30 * time.Second
+	checkEvery     = 15 * time.Second
+	checkSoonEvery = 5 * time.Second
+	checkTimeout   = 5 * time.Second
+	graceAfterRun  = 30 * time.Second // failed checks right after a start are not incidents
+	crashWindow    = 10 * time.Minute
+	failingCrashes = 5
+	backoffFirst   = time.Second
+	backoffMax     = 5 * time.Minute
+	expectWindow   = time.Minute
+	keepEvents     = 90 * 24 * time.Hour
+)
+
+// Status is the state of a component for the Health page.
+type Status struct {
+	Name      string     `json:"name"`
+	State     string     `json:"state"`
+	Health    string     `json:"health"`
+	Image     string     `json:"image,omitempty"`
+	Since     *time.Time `json:"since,omitempty"`
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
+	Message   string     `json:"message,omitempty"`
+}
+
+type compState struct {
+	Status
+	runningSince time.Time
+	crashes      []time.Time
+	nextStart    time.Time
+	failingShown bool
+	expectStart  time.Time // a start of ours is on its way: its event is no incident
+	expectStop   time.Time // a stop or removal of ours is on its way
+}
+
+// Config holds what the supervisor needs.
+type Config struct {
+	Install string
+	Docker  Docker
+	Journal Journal
+	Logger  *slog.Logger
+	Now     func() time.Time
+}
+
+// Supervisor keeps the components running.
+type Supervisor struct {
+	cfg   Config
+	comps []Component
+
+	mu     sync.Mutex
+	docker Status
+	states map[string]*compState
+
+	wake chan struct{}
+}
+
+// New returns a supervisor; add components with Add before Run.
+func New(cfg Config) *Supervisor {
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.DiscardHandler)
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return &Supervisor{
+		cfg:    cfg,
+		docker: Status{Name: DockerComponent, State: StateUnknown, Health: HealthUnknown},
+		states: map[string]*compState{},
+		wake:   make(chan struct{}, 1),
+	}
+}
+
+// Add registers a component.
+func (s *Supervisor) Add(c Component) {
+	s.comps = append(s.comps, c)
+	s.states[c.Name()] = &compState{Status: Status{Name: c.Name(), State: StateUnknown, Health: HealthUnknown}}
+}
+
+// Statuses returns Docker and every component, in the order added.
+func (s *Supervisor) Statuses() []Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []Status{s.docker}
+	for _, c := range s.comps {
+		out = append(out, s.states[c.Name()].Status)
+	}
+	return out
+}
+
+// Events returns the incident log, newest first.
+func (s *Supervisor) Events(ctx context.Context, limit int, before int64) ([]store.ComponentEvent, error) {
+	return s.cfg.Journal.ComponentEvents(ctx, limit, before)
+}
+
+// Record writes an incident log entry and logs it.
+func (s *Supervisor) Record(ctx context.Context, component, kind, message string, exitCode *int) {
+	e := store.ComponentEvent{At: s.cfg.Now(), Component: component, Kind: kind, ExitCode: exitCode, Message: message}
+	attrs := []any{"component", component, "kind", kind, "message", message}
+	if exitCode != nil {
+		attrs = append(attrs, "exit_code", *exitCode)
+	}
+	s.cfg.Logger.Info("component event", attrs...)
+	if _, err := s.cfg.Journal.AddComponentEvent(context.WithoutCancel(ctx), e); err != nil {
+		s.cfg.Logger.Warn("component event not saved", "err", err)
+	}
+}
+
+// poke asks the run loop for a pass soon.
+func (s *Supervisor) poke() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Labels of every object of the installation.
+func (s *Supervisor) Labels(role, component string) map[string]string {
+	l := map[string]string{dockerproxy.LabelInstall: s.cfg.Install, dockerproxy.LabelRole: role}
+	if component != "" {
+		l[dockerproxy.LabelComponent] = component
+	}
+	return l
+}
+
+// ContainerName is the container name of a component.
+func (s *Supervisor) ContainerName(component string) string { return s.cfg.Install + "-" + component }
+
+// Run supervises until ctx ends.
+func (s *Supervisor) Run(ctx context.Context) {
+	go s.watchEvents(ctx)
+
+	reconcile := time.NewTicker(reconcileEvery)
+	defer reconcile.Stop()
+	checks := time.NewTicker(checkSoonEvery)
+	defer checks.Stop()
+	prune := time.NewTicker(time.Hour)
+	defer prune.Stop()
+
+	s.Reconcile(ctx)
+	s.CheckAll(ctx, false)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-reconcile.C:
+			s.Reconcile(ctx)
+		case <-s.wake:
+			s.Reconcile(ctx)
+		case <-checks.C:
+			s.CheckAll(ctx, false)
+		case <-prune.C:
+			if n, err := s.cfg.Journal.DeleteComponentEventsBefore(ctx, s.cfg.Now().Add(-keepEvents)); err != nil {
+				s.cfg.Logger.Warn("prune component events", "err", err)
+			} else if n > 0 {
+				s.cfg.Logger.Info("pruned component events", "count", n)
+			}
+		}
+	}
+}
+
+func (s *Supervisor) watchEvents(ctx context.Context) {
+	for ctx.Err() == nil {
+		// A pass after every (re)connection catches what the gap hid.
+		s.poke()
+		err := s.cfg.Docker.Events(ctx, map[string]string{dockerproxy.LabelInstall: s.cfg.Install}, s.HandleEvent)
+		if ctx.Err() != nil {
+			return
+		}
+		s.cfg.Logger.Debug("docker events stream ended", "err", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func (s *Supervisor) setDocker(ctx context.Context, err error) {
+	s.mu.Lock()
+	now := s.cfg.Now()
+	prev := s.docker.State
+	if err != nil {
+		if prev != StateUnavailable {
+			s.docker.Since = &now
+		}
+		s.docker.State, s.docker.Health, s.docker.Message = StateUnavailable, HealthUnhealthy, "нет связи с Docker через прокси"
+	} else {
+		if prev != StateRunning {
+			s.docker.Since = &now
+		}
+		s.docker.State, s.docker.Health, s.docker.Message = StateRunning, HealthHealthy, ""
+	}
+	s.docker.CheckedAt = &now
+	if err != nil {
+		for _, st := range s.states {
+			st.State, st.Health = StateUnknown, HealthUnknown
+		}
+	}
+	s.mu.Unlock()
+
+	switch {
+	case err != nil && prev == StateRunning:
+		s.Record(ctx, DockerComponent, KindUnavailable, err.Error(), nil)
+	case err == nil && prev == StateUnavailable:
+		s.Record(ctx, DockerComponent, KindAvailable, "", nil)
+	}
+}
+
+// Reconcile brings Docker to the desired state once.
+func (s *Supervisor) Reconcile(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	err := s.cfg.Docker.Ping(ctx)
+	s.setDocker(ctx, err)
+	if err != nil {
+		s.cfg.Logger.Debug("docker unavailable", "err", err)
+		return
+	}
+	if err := s.ensureNetwork(ctx); err != nil {
+		s.cfg.Logger.Warn("installation network", "err", err)
+	}
+	for _, c := range s.comps {
+		if err := s.reconcileOne(ctx, c); err != nil && ctx.Err() == nil {
+			s.cfg.Logger.Warn("reconcile component", "component", c.Name(), "err", err)
+			s.update(c.Name(), func(st *compState) { st.Message = err.Error() })
+		}
+	}
+}
+
+// ensureNetwork creates the installation network and connects the core to it.
+func (s *Supervisor) ensureNetwork(ctx context.Context) error {
+	net, err := s.cfg.Docker.NetworkInspect(ctx, s.cfg.Install)
+	if errors.Is(err, docker.ErrNotFound) {
+		s.cfg.Logger.Info("creating installation network", "name", s.cfg.Install)
+		if err := s.cfg.Docker.NetworkCreate(ctx, network.CreateRequest{
+			Name: s.cfg.Install, Driver: "bridge", Internal: true, Labels: s.Labels("system", ""),
+		}); err != nil {
+			return err
+		}
+		net, err = s.cfg.Docker.NetworkInspect(ctx, s.cfg.Install)
+	}
+	if err != nil {
+		return err
+	}
+	cores, err := s.cfg.Docker.ContainerList(ctx, map[string]string{
+		dockerproxy.LabelInstall: s.cfg.Install, dockerproxy.LabelRole: "core",
+	})
+	if err != nil {
+		return err
+	}
+	for _, c := range cores {
+		if _, ok := net.Containers[c.ID]; ok || c.State != container.StateRunning {
+			continue
+		}
+		s.cfg.Logger.Info("connecting the core to the installation network", "container", c.ID)
+		if err := s.cfg.Docker.NetworkConnect(ctx, s.cfg.Install, c.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// specOf returns the full container wanted, labels and spec hash included.
+func (s *Supervisor) specOf(c Component) (container.CreateRequest, string) {
+	spec := c.Spec()
+	if spec.Config == nil {
+		spec.Config = &container.Config{}
+	}
+	spec.Config.Image = c.Image().Ref()
+	labels := s.Labels("system", c.Name())
+	for k, v := range spec.Config.Labels {
+		labels[k] = v
+	}
+	spec.Config.Labels = labels
+	b, _ := json.Marshal(spec)
+	sum := sha256.Sum256(b)
+	hash := hex.EncodeToString(sum[:16])
+	labels[dockerproxy.LabelSpec] = hash
+	return spec, hash
+}
+
+func (s *Supervisor) update(name string, fn func(st *compState)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if st, ok := s.states[name]; ok {
+		fn(st)
+	}
+}
+
+func (st *compState) set(state string, now time.Time, msg string) {
+	if st.State != state {
+		st.Since = &now
+	}
+	st.State, st.Message = state, msg
+}
+
+func (s *Supervisor) reconcileOne(ctx context.Context, c Component) error {
+	name := c.Name()
+	cname := s.ContainerName(name)
+	spec, hash := s.specOf(c)
+
+	ctr, err := s.cfg.Docker.ContainerInspect(ctx, cname)
+	missing := errors.Is(err, docker.ErrNotFound)
+	if err != nil && !missing {
+		return err
+	}
+	running := !missing && ctr.State != nil && ctr.State.Running
+	if err := c.Prepare(ctx, running); err != nil {
+		return err
+	}
+
+	switch {
+	case missing:
+		seen, err := s.cfg.Journal.HasComponentEvents(ctx, name)
+		if err != nil {
+			return err
+		}
+		if seen {
+			s.Record(ctx, name, KindMissing, "", nil)
+		}
+		if err := s.create(ctx, c, cname, spec); err != nil {
+			return err
+		}
+		kind := KindCreated
+		if seen {
+			kind = KindRecreated
+		}
+		s.Record(ctx, name, kind, "", nil)
+		return nil
+
+	case ctr.Config == nil || ctr.Config.Labels[dockerproxy.LabelSpec] != hash:
+		s.update(name, func(st *compState) { st.expectStop = s.cfg.Now() })
+		if err := s.cfg.Docker.ContainerRemove(ctx, cname, true); err != nil && !errors.Is(err, docker.ErrNotFound) {
+			return err
+		}
+		if err := s.create(ctx, c, cname, spec); err != nil {
+			return err
+		}
+		s.Record(ctx, name, KindRecreated, "изменилась конфигурация", nil)
+		return nil
+	}
+
+	now := s.cfg.Now()
+	switch ctr.State.Status {
+	case container.StateRunning:
+		started, _ := time.Parse(time.RFC3339Nano, ctr.State.StartedAt)
+		s.update(name, func(st *compState) {
+			st.Image = c.Image().String()
+			switch st.State {
+			case StateRunning, StateStarting:
+			case StateFailing:
+				// Up long enough since the last crash: no longer failing.
+				if now.Sub(st.runningSince) > crashWindow {
+					st.crashes, st.failingShown = nil, false
+					st.set(StateRunning, now, "")
+				}
+			default:
+				// Found running, e.g. after a restart of the core: running
+				// once the first check passes.
+				st.runningSince = started
+				st.set(StateStarting, now, "")
+			}
+		})
+		return nil
+	case container.StateRestarting:
+		s.update(name, func(st *compState) {
+			st.set(StateRestarting, now, "Docker перезапускает контейнер")
+		})
+		return nil
+	case container.StatePaused, container.StateRemoving:
+		s.update(name, func(st *compState) { st.set(StateStopped, now, "контейнер: "+string(ctr.State.Status)) })
+		return nil
+	case container.StateDead:
+		s.update(name, func(st *compState) { st.expectStop = now })
+		return s.cfg.Docker.ContainerRemove(ctx, cname, true) // created again on the next pass
+	}
+
+	// created or exited: start it, after the crash pause.
+	var wait time.Duration
+	s.update(name, func(st *compState) { wait = st.nextStart.Sub(now) })
+	if wait > 0 {
+		s.update(name, func(st *compState) {
+			state := StateRestarting
+			if len(st.crashes) >= failingCrashes {
+				state = StateFailing
+			}
+			st.set(state, now, fmt.Sprintf("повторный запуск через %s", wait.Round(time.Second)))
+		})
+		time.AfterFunc(wait, s.poke)
+		return nil
+	}
+	code := ctr.State.ExitCode
+	s.update(name, func(st *compState) { st.expectStart = now })
+	if err := s.cfg.Docker.ContainerStart(ctx, cname); err != nil {
+		return err
+	}
+	s.markStarted(name, c.Image().String())
+	msg := "был остановлен"
+	if ctr.State.Status == container.StateCreated {
+		msg = "не был запущен"
+	}
+	s.Record(ctx, name, KindRestarted, msg, &code)
+	return nil
+}
+
+func (s *Supervisor) markStarted(name, image string) {
+	now := s.cfg.Now()
+	s.update(name, func(st *compState) {
+		st.runningSince = now
+		st.Image = image
+		state := StateStarting
+		if len(st.crashes) >= failingCrashes {
+			state = StateFailing
+		}
+		st.set(state, now, "")
+		st.Health = HealthUnknown
+	})
+}
+
+// EnsureImage pulls an image unless it is present.
+func (s *Supervisor) EnsureImage(ctx context.Context, ref string) error {
+	ok, err := s.cfg.Docker.ImageExists(ctx, ref)
+	if err != nil || ok {
+		return err
+	}
+	s.cfg.Logger.Info("pulling image", "image", ref)
+	return s.cfg.Docker.ImagePull(ctx, ref)
+}
+
+func (s *Supervisor) create(ctx context.Context, c Component, cname string, spec container.CreateRequest) error {
+	name := c.Name()
+	now := s.cfg.Now()
+	s.update(name, func(st *compState) { st.set(StateStarting, now, "готовлю контейнер") })
+	if err := s.EnsureImage(ctx, c.Image().Ref()); err != nil {
+		return err
+	}
+	for _, v := range c.Volumes() {
+		if err := s.cfg.Docker.VolumeCreate(ctx, volume.CreateRequest{Name: v, Labels: s.Labels("system", name)}); err != nil {
+			return err
+		}
+	}
+	if err := c.BeforeCreate(ctx); err != nil {
+		return err
+	}
+	if _, err := s.cfg.Docker.ContainerCreate(ctx, cname, spec); err != nil {
+		return err
+	}
+	s.update(name, func(st *compState) { st.expectStart = s.cfg.Now() })
+	if err := s.cfg.Docker.ContainerStart(ctx, cname); err != nil {
+		return err
+	}
+	s.markStarted(name, c.Image().String())
+	return nil
+}
+
+func (s *Supervisor) component(name string) Component {
+	for _, c := range s.comps {
+		if c.Name() == name {
+			return c
+		}
+	}
+	return nil
+}
+
+// HandleEvent records a Docker event of an installation container.
+func (s *Supervisor) HandleEvent(m events.Message) {
+	name := m.Actor.Attributes[dockerproxy.LabelComponent]
+	if s.component(name) == nil {
+		return
+	}
+	ctx := context.Background()
+	now := s.cfg.Now()
+	switch m.Action {
+	case events.ActionDie:
+		var code *int
+		if v, ok := m.Actor.Attributes["exitCode"]; ok {
+			var c int
+			if _, err := fmt.Sscan(v, &c); err == nil {
+				code = &c
+			}
+		}
+		ours, failingNow := false, false
+		var pause time.Duration
+		s.update(name, func(st *compState) {
+			if !st.expectStop.IsZero() && now.Sub(st.expectStop) < expectWindow {
+				st.expectStop = time.Time{}
+				ours = true
+				return
+			}
+			kept := st.crashes[:0]
+			for _, t := range st.crashes {
+				if now.Sub(t) < crashWindow {
+					kept = append(kept, t)
+				}
+			}
+			st.crashes = append(kept, now)
+			pause = backoffFirst << (len(st.crashes) - 1)
+			if pause > backoffMax || pause <= 0 {
+				pause = backoffMax
+			}
+			st.nextStart = now.Add(pause)
+			state := StateRestarting
+			if len(st.crashes) >= failingCrashes {
+				state = StateFailing
+				if !st.failingShown {
+					st.failingShown, failingNow = true, true
+				}
+			} else {
+				st.failingShown = false
+			}
+			st.set(state, now, "контейнер остановился")
+			st.Health = HealthUnknown
+		})
+		if ours {
+			return
+		}
+		s.Record(ctx, name, KindExited, "", code)
+		if failingNow {
+			s.Record(ctx, name, KindFailing,
+				fmt.Sprintf("%d падений за %s — паузы между запусками растут до %s", failingCrashes, crashWindow, backoffMax), nil)
+		}
+		s.poke()
+	case events.ActionOOM:
+		s.Record(ctx, name, KindOOM, "", nil)
+	case events.ActionStart:
+		ours := false
+		s.update(name, func(st *compState) {
+			if !st.expectStart.IsZero() && now.Sub(st.expectStart) < expectWindow {
+				st.expectStart = time.Time{}
+				ours = true
+			}
+		})
+		if !ours {
+			s.markStarted(name, s.component(name).Image().String())
+			s.Record(ctx, name, KindStarted, "", nil)
+		}
+	case events.ActionDestroy:
+		ours := false
+		s.update(name, func(st *compState) {
+			ours = !st.expectStop.IsZero() && now.Sub(st.expectStop) < expectWindow
+		})
+		if !ours {
+			s.poke()
+		}
+	}
+}
+
+// CheckAll runs the checks that are due; force runs every check.
+func (s *Supervisor) CheckAll(ctx context.Context, force bool) {
+	for _, c := range s.comps {
+		name := c.Name()
+		now := s.cfg.Now()
+		due, running := false, false
+		var since time.Time
+		s.mu.Lock()
+		st := s.states[name]
+		running = st.State == StateRunning || st.State == StateStarting || st.State == StateFailing
+		since = st.runningSince
+		every := checkEvery
+		if st.Health != HealthHealthy {
+			every = checkSoonEvery
+		}
+		due = force || st.CheckedAt == nil || now.Sub(*st.CheckedAt) >= every-time.Second
+		s.mu.Unlock()
+		if !running || !due {
+			continue
+		}
+
+		cctx, cancel := context.WithTimeout(ctx, checkTimeout)
+		err := c.Check(cctx)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		now = s.cfg.Now()
+		var record, msg string
+		s.update(name, func(st *compState) {
+			st.CheckedAt = &now
+			if err == nil {
+				if st.Health == HealthUnhealthy {
+					record = KindHealthy
+				}
+				st.Health = HealthHealthy
+				if st.State == StateStarting {
+					st.set(StateRunning, now, "")
+				}
+				if st.State == StateRunning {
+					st.Message = ""
+				}
+				return
+			}
+			if now.Sub(since) < graceAfterRun && st.Health != HealthHealthy {
+				st.Message = "запускается: " + err.Error()
+				return
+			}
+			if st.Health != HealthUnhealthy {
+				record, msg = KindUnhealthy, err.Error()
+			}
+			st.Health = HealthUnhealthy
+			st.Message = err.Error()
+		})
+		if record != "" {
+			s.Record(ctx, name, record, msg, nil)
+		}
+	}
+}

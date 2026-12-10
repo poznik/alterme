@@ -64,3 +64,15 @@ func TestVersionAndUnknown(t *testing.T) {
 		t.Fatalf("unknown command exit %d", code)
 	}
 }
+
+func TestValidInstall(t *testing.T) {
+	for name, want := range map[string]bool{
+		"alterme": true, "alterme-smoke": true, "a1": true,
+		"": false, "-x": false, "Alter": false, "a_b": false, "a.b": false, "a/b": false,
+		strings.Repeat("a", 33): false,
+	} {
+		if got := validInstall(name); got != want {
+			t.Errorf("validInstall(%q) = %v", name, got)
+		}
+	}
+}

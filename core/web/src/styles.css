@@ -11,6 +11,8 @@
   --ok-bg: #e5f5ec;
   --bad: #b3261e;
   --bad-bg: #fbe9e7;
+  --warn: #b26a00;
+  --warn-bg: #fff3df;
   color-scheme: light dark;
 }
 
@@ -27,6 +29,8 @@
     --ok-bg: #16302a;
     --bad: #ff8a80;
     --bad-bg: #3a1a18;
+    --warn: #f0b454;
+    --warn-bg: #3a2c12;
   }
 }
 
@@ -87,6 +91,25 @@ code {
 .tag.ok {
   color: var(--ok);
   background: var(--ok-bg);
+}
+
+.tag.warn {
+  color: var(--warn);
+  background: var(--warn-bg);
+}
+
+.tag.bad {
+  color: var(--bad);
+  background: var(--bad-bg);
+}
+
+.tag:not(.ok):not(.warn):not(.bad) {
+  color: var(--mute);
+  background: var(--bg);
+}
+
+.bad-text {
+  color: var(--bad);
 }
 
 p.error,
@@ -318,5 +341,57 @@ button.link {
 
   .content {
     padding: 16px;
+  }
+}
+
+/* Health */
+
+.components {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 0 16px;
+}
+
+.component h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.component .note {
+  margin: 10px 0 0;
+}
+
+.journal {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 14px;
+}
+
+.journal li {
+  display: grid;
+  grid-template-columns: 11em 8em 1fr;
+  gap: 4px 12px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+
+.journal li:first-child {
+  border-top: 0;
+}
+
+.journal li time {
+  color: var(--mute);
+}
+
+.journal li.bad b {
+  color: var(--bad);
+}
+
+@media (max-width: 640px) {
+  .journal li {
+    grid-template-columns: 1fr;
+    gap: 0;
   }
 }

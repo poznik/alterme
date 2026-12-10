@@ -21,13 +21,16 @@ COPY --from=web /src/web/dist/ internal/webui/dist/
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=$VERSION" \
     -o /out/alterme-core ./cmd/alterme-core
-# distroless has no shell: create the data directory here and copy it over.
-RUN mkdir -p /out/data
+# distroless has no shell: create the directories here and copy them over.
+# /run/alterme/* are mount points of volumes shared with the proxy and the
+# system components.
+RUN mkdir -p /out/data /out/run/alterme/proxy /out/run/alterme/nats /out/run/alterme/postgres
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=core /out/alterme-core /alterme-core
 # A fresh named volume mounted at /data takes this owner.
 COPY --from=core --chown=65532:65532 /out/data /data
+COPY --from=core --chown=65532:65532 /out/run/alterme /run/alterme
 USER nonroot:nonroot
 EXPOSE 8443
 ENTRYPOINT ["/alterme-core"]

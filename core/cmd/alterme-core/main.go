@@ -1,7 +1,11 @@
 // Command alterme-core runs the AlterMe control plane.
 //
 //	alterme-core [serve] [--listen :8443] [--data /data] [--hostnames a,b]
+//	             [--install alterme] [--docker unix:///run/alterme/proxy/docker.sock]
+//	             [--run /run/alterme]
 //	alterme-core setup-code [--data /data]
+//	alterme-core docker-proxy [--install alterme] [--listen /run/alterme/proxy/docker.sock]
+//	             [--docker /var/run/docker.sock]
 //	alterme-core version
 package main
 
@@ -22,8 +26,11 @@ import (
 	"time"
 
 	"github.com/poznik/alterme/core/internal/auth"
+	"github.com/poznik/alterme/core/internal/docker"
+	"github.com/poznik/alterme/core/internal/dockerproxy"
 	"github.com/poznik/alterme/core/internal/server"
 	"github.com/poznik/alterme/core/internal/store"
+	"github.com/poznik/alterme/core/internal/system"
 	"github.com/poznik/alterme/core/internal/tlscert"
 	"github.com/poznik/alterme/core/internal/webui"
 )
@@ -50,11 +57,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "setup-code":
 		return setupCode(args, stdout, stderr)
+	case "docker-proxy":
+		logger := slog.New(slog.NewJSONHandler(stdout, nil))
+		if err := dockerProxy(args, logger); err != nil {
+			logger.Error("docker proxy stopped", "err", err)
+			return 1
+		}
+		return 0
 	case "version":
 		_, _ = fmt.Fprintln(stdout, version)
 		return 0
 	default:
-		_, _ = fmt.Fprintf(stderr, "неизвестная команда %q; есть serve, setup-code, version\n", cmd)
+		_, _ = fmt.Fprintf(stderr, "неизвестная команда %q; есть serve, setup-code, docker-proxy, version\n", cmd)
 		return 2
 	}
 }
@@ -100,8 +114,14 @@ func serve(args []string, logger *slog.Logger) error {
 	listen := fs.String("listen", ":8443", "HTTPS listen address")
 	data := fs.String("data", "/data", "core data directory")
 	hostnames := fs.String("hostnames", "", "comma-separated names and addresses the core is reached by")
+	install := fs.String("install", "alterme", "installation name: the prefix of its containers, volumes and network")
+	dockerAddr := fs.String("docker", "unix:///run/alterme/proxy/docker.sock", "Docker socket proxy; empty runs without system components")
+	runDir := fs.String("run", "/run/alterme", "directory of the volumes shared with system components")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if !validInstall(*install) {
+		return fmt.Errorf("install name %q: latin lowercase letters, digits and dashes", *install)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -137,15 +157,27 @@ func serve(args []string, logger *slog.Logger) error {
 
 	go pruneSessions(ctx, svc, logger)
 
+	var comps server.Components
+	if *dockerAddr != "" {
+		sup, nats, err := supervisor(*install, *dockerAddr, *runDir, st, logger)
+		if err != nil {
+			return err
+		}
+		defer nats.Close()
+		go sup.Run(ctx)
+		comps = sup
+	}
+
 	srv := &http.Server{
 		Addr: *listen,
 		Handler: server.New(server.Config{
-			Version:   version,
-			StartedAt: started,
-			Web:       webui.FS(),
-			Auth:      svc,
-			Limiter:   auth.NewLimiter(time.Now),
-			Logger:    logger,
+			Version:    version,
+			StartedAt:  started,
+			Web:        webui.FS(),
+			Auth:       svc,
+			Limiter:    auth.NewLimiter(time.Now),
+			Logger:     logger,
+			Components: comps,
 		}),
 		TLSConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS12,
@@ -196,4 +228,47 @@ func pruneSessions(ctx context.Context, svc *auth.Service, logger *slog.Logger) 
 			}
 		}
 	}
+}
+
+func validInstall(name string) bool {
+	if name == "" || len(name) > 32 || name[0] == '-' {
+		return false
+	}
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// supervisor wires the system components of the installation.
+func supervisor(install, dockerAddr, runDir string, st *store.Store, logger *slog.Logger) (*system.Supervisor, *system.NATS, error) {
+	d, err := docker.New(dockerAddr)
+	if err != nil {
+		return nil, nil, err
+	}
+	sup := system.New(system.Config{Install: install, Docker: d, Journal: st, Logger: logger})
+	nats := system.NewNATS(sup, d, st, filepath.Join(runDir, "nats"))
+	sup.Add(nats)
+	sup.Add(system.NewPostgres(sup, st, filepath.Join(runDir, "postgres")))
+	return sup, nats, nil
+}
+
+// dockerProxy serves the Docker socket proxy of an installation.
+func dockerProxy(args []string, logger *slog.Logger) error {
+	fs := flag.NewFlagSet("docker-proxy", flag.ContinueOnError)
+	install := fs.String("install", "alterme", "installation name")
+	listen := fs.String("listen", "/run/alterme/proxy/docker.sock", "unix socket the core connects to")
+	dockerSock := fs.String("docker", "/var/run/docker.sock", "the Docker socket")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if !validInstall(*install) {
+		return fmt.Errorf("install name %q: latin lowercase letters, digits and dashes", *install)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	logger.Info("docker proxy listening", "socket", *listen, "install", *install, "version", version)
+	return dockerproxy.New(*install, *dockerSock, logger).Serve(ctx, *listen)
 }

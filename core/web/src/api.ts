@@ -62,6 +62,76 @@ export function parseCoreInfo(v: unknown): CoreInfo | null {
   return { version, startedAt: started_at };
 }
 
+/** A system component or the Docker connection, from GET /api/components. */
+export type ComponentStatus = {
+  name: string;
+  state: string;
+  health: string;
+  image?: string;
+  since?: string;
+  checkedAt?: string;
+  message?: string;
+};
+
+/** An entry of the incident log, from GET /api/components/events. */
+export type ComponentEvent = {
+  id: number;
+  at: string;
+  component: string;
+  kind: string;
+  exitCode?: number;
+  message: string;
+};
+
+function optString(v: unknown): string | undefined | null {
+  if (v === undefined || v === null) return undefined;
+  return typeof v === "string" ? v : null;
+}
+
+export function parseComponentStatus(v: unknown): ComponentStatus | null {
+  if (!isRecord(v)) return null;
+  const { name, state, health } = v;
+  if (typeof name !== "string" || typeof state !== "string" || typeof health !== "string") return null;
+  const image = optString(v.image);
+  const since = optString(v.since);
+  const checkedAt = optString(v.checked_at);
+  const message = optString(v.message);
+  if (image === null || since === null || checkedAt === null || message === null) return null;
+  const out: ComponentStatus = { name, state, health };
+  if (image) out.image = image;
+  if (since) out.since = since;
+  if (checkedAt) out.checkedAt = checkedAt;
+  if (message) out.message = message;
+  return out;
+}
+
+export function parseComponentEvent(v: unknown): ComponentEvent | null {
+  if (!isRecord(v)) return null;
+  const { id, at, component, kind, message } = v;
+  if (
+    typeof id !== "number" ||
+    typeof at !== "string" ||
+    typeof component !== "string" ||
+    typeof kind !== "string" ||
+    typeof message !== "string"
+  )
+    return null;
+  const out: ComponentEvent = { id, at, component, kind, message };
+  if (typeof v.exit_code === "number") out.exitCode = v.exit_code;
+  return out;
+}
+
+function parseList<T>(v: unknown, key: string, item: (x: unknown) => T | null): T[] | null {
+  if (!isRecord(v) || !Array.isArray(v[key])) return null;
+  const out: T[] = [];
+  for (const x of v[key] as unknown[]) {
+    const p = item(x);
+    if (!p) return null;
+    out.push(p);
+  }
+  return out;
+}
+
 /** Paths whose 401 is an answer, not a lost session. */
 const authPaths = new Set(["/api/login", "/api/setup", "/api/session"]);
 
@@ -106,6 +176,19 @@ export async function fetchCoreInfo(signal?: AbortSignal): Promise<CoreInfo> {
   const info = parseCoreInfo(await request("GET", "/api/core", undefined, signal));
   if (!info) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
   return info;
+}
+
+export async function fetchComponents(signal?: AbortSignal): Promise<ComponentStatus[]> {
+  const list = parseList(await request("GET", "/api/components", undefined, signal), "components", parseComponentStatus);
+  if (!list) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  return list;
+}
+
+export async function fetchComponentEvents(limit: number, signal?: AbortSignal): Promise<ComponentEvent[]> {
+  const body = await request("GET", "/api/components/events?limit=" + limit, undefined, signal);
+  const list = parseList(body, "events", parseComponentEvent);
+  if (!list) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  return list;
 }
 
 export type SetupForm = { code: string; login: string; password: string; snapshotPassword: string };
