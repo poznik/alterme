@@ -86,6 +86,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>10.12</td><td>Протоколы прежде продуктов: общие IMAP, CalDAV, CardDAV — основа; Exchange, Jira, корпоративные мессенджеры — отдельные модули.</td></tr>
 <tr><td>10.12</td><td>Порядок сборки: этап 0 — платформа (ставится одной командой, пробный модуль из каталога); этап 1 — минимальный цикл на общих модулях (можно поставить постороннему); этап 2 — паритет с secondme и перенос данных (secondme выключается); этап 3 — остальное. secondme работает до паритета.</td></tr>
 <tr><td>10.12</td><td>Контракт шины (<a href="contracts/bus.md">bus.md</a>): адреса <code>evt.</code> / <code>rpc.</code> / <code>sys.</code> с версией в адресе и без личных данных; конверт CloudEvents в заголовках NATS, тело JSON + JSON Schema; сферы и пропуск — заголовками; доставка «хотя бы раз» с идемпотентностью; долгое — заданием и событием; мёртвые письма видны в ядре; большие данные — ссылкой на хранилище объектов.</td></tr>
+<tr><td>10.12</td><td>Манифест (<a href="contracts/manifest.md">manifest.md</a>): <code>alterme.yaml</code> в исходниках, в образе и в каталоге со сверкой; права на шине выводятся из <code>provides</code> / <code>uses</code>; доступ к данным <code>none</code> / <code>pass</code> / <code>service</code>, сферы служебного выбирает оператор; настройки по JSON Schema с горячей перезагрузкой, секреты файлами; пульс раз в 30 с; расширение прав — повторное согласие.</td></tr>
 </table></div>
 
 <h2>Структура</h2>
@@ -141,6 +142,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>8–11 <span class="tag ok">решены</span></td><td><b>Помощник и канал · Выдача · Общее вместо личного · Протоколы.</b> См. решения.</td></tr>
 <tr><td>12 <span class="tag ok">решён</span></td><td><b>Порядок сборки.</b> Этапы 0–3, см. решения и схему.</td></tr>
 <tr><td>13 <span class="tag ok">решён</span></td><td><b>Контракт шины</b> — <a href="contracts/bus.md">contracts/bus.md</a>.</td></tr>
+<tr><td>14 <span class="tag ok">решён</span></td><td><b>Манифест и жизнь экземпляра</b> — <a href="contracts/manifest.md">contracts/manifest.md</a>.</td></tr>
 <tr><td>7 <span class="tag ok">решён</span></td><td><b>СУБД.</b> Postgres, см. решения.</td></tr>
 </table></div>
 
