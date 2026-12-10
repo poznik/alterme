@@ -18,7 +18,8 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Denylist, secrets, commit identities
-        run: python3 tools/check_private.py --all
+        # Pushes must use the denylist; pull requests from forks get no secrets.
+        run: python3 tools/check_private.py --all ${{ github.event_name == 'push' && '--require-denylist' || '' }}
         env:
           ALTERME_DENYLIST: ${{ secrets.ALTERME_DENYLIST }}
       # The action fails on a root commit, so run the binary over the whole history.
