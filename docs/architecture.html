@@ -100,6 +100,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>10.12</td><td>Ревизия сложности, пункты 2–8: один ИИ-маршрутизатор вместо трёх оркестраторов; файлы — во входящий бакет получателя на сутки, долговременные — на томе владельца и по пропуску (закрыта дыра: статическое право читать чужой бакет); снимок всей установки одним зашифрованным архивом и восстановление на новом сервере; учётки NATS в файле настроек без режима оператора; подписан индекс каталога, а не каждый образ; в контрактах — «минимум этапа 1»; этап 0 делится на 0а и 0б. Оценка железа — в <a href="core.md">core.md</a>.</td></tr>
 <tr><td>10.12</td><td>Вход и оболочка ядра (<a href="core-login.md">core-login.md</a>): SQLite на <code>modernc.org/sqlite</code> со своими миграциями по <code>user_version</code>; пароли — argon2id; сессии — случайный токен в cookie <code>__Host-</code>, в базе его хеш, 14 дней простоя и не больше 90; одноразовый код — в журнале и командой <code>setup-code</code>, новый гасит прежний; пароль снимков — открытый ключ X25519 из argon2id, ядро не хранит ни пароля, ни закрытого ключа и шифрует снимки без человека; данные — <code>/data</code> на томе; самоподписанный сертификат на 825 дней с отпечатком в журнале, только HTTPS; веб на React Router со своим CSS; пауза после неудач по адресу клиента.</td></tr>
 <tr><td>10.12</td><td>Системные компоненты (<a href="core-system.md">core-system.md</a>): свой прокси сокета Docker на Go проверяет пути и тела запросов, ядро трогает только объекты своей установки; прокси — тот же образ, unix-сокет на общем томе; свой тонкий клиент Engine API на типах <code>moby/moby/api</code>; имя установки — префикс всего, одна внутренняя сеть, метки <code>alterme.*</code> с хешем конфигурации, образы по хешу индекса; NATS не от root, файл настроек на отдельном томе, перезагрузка запросом <code>$SYS</code>, JetStream на своём томе, мониторинг выключен; учётки <code>core</code> и <code>core-sys</code>, seed в SQLite; Postgres <code>pgvector:pg18</code>, пароль файлом, поднят всегда; надзор — <code>unless-stopped</code> плюс сверка ядра по событиям и раз в 30 с; журнал сбоев в SQLite и в «Здоровье».</td></tr>
+<tr><td>10.12</td><td>SDK на Python (<a href="sdk-python.md">sdk-python.md</a>): <code>nats-py</code>, только asyncio; модуль — объект <code>Module</code> с декораторами, при старте сверка с манифестом; <code>instance.json</code> и seed в <code>nats.creds</code>; свой конверт, ULID и трасса; входящие запросы проверяются по схемам на лету; pull-потребители создаёт ядро, 5 доставок с паузами, мёртвые письма пишет SDK; идемпотентность — дело модуля; файлы — object store со сверкой <code>sha256</code>; пропуск — <code>PyJWT</code> с жёстким EdDSA, ключи вахтёра JWKS с кешем на минуту; канарейки — набор для pytest с адаптером модуля; пульс, <code>config.changed</code> с ответом о перезапуске, SIGTERM за 30 с, журнал JSON на <code>logging</code>; тесты на NATS из закреплённого образа, <code>mypy --strict</code>; PyPI — на этапе 0б.</td></tr>
 </table></div>
 
 <h2>Структура</h2>
@@ -192,6 +193,23 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>47 <span class="tag ok">решён</span></td><td><b>Надзор.</b> политика Docker и сверка ядра по событиям и таймеру — <a href="core-system.md">core-system.md</a>.</td></tr>
 <tr><td>48 <span class="tag ok">решён</span></td><td><b>Журнал и «Здоровье».</b> таблица событий, опрос API — <a href="core-system.md">core-system.md</a>.</td></tr>
 <tr><td>49 <span class="tag ok">решён</span></td><td><b>Тесты.</b> юнит, интеграционные с Docker, дым с <code>docker kill</code> — <a href="core-system.md">core-system.md</a>.</td></tr>
+<tr><td>50 <span class="tag ok">решён</span></td><td><b>Клиент NATS.</b> <code>nats-py[nkeys]</code> 2.17 — <a href="sdk-python.md">sdk-python.md</a>.</td></tr>
+<tr><td>51 <span class="tag ok">решён</span></td><td><b>Модель API.</b> только asyncio — <a href="sdk-python.md">sdk-python.md</a>.</td></tr>
+<tr><td>52 <span class="tag ok">решён</span></td><td><b>Форма модуля.</b> объект <code>Module</code> с декораторами, сверка с манифестом — <a href="sdk-python.md">sdk-python.md</a>.</td></tr>
+<tr><td>53 <span class="tag ok">решён</span></td><td><b>Файлы экземпляра.</b> <code>instance.json</code>, seed в <code>nats.creds</code> — <a href="sdk-python.md">sdk-python.md</a>.</td></tr>
+<tr><td>54 <span class="tag ok">решён</span></td><td><b>Конверт, ULID, трасса.</b> свои — <a href="sdk-python.md">sdk-python.md</a>.</td></tr>
+<tr><td>55 <span class="tag ok">решён</span></td><td><b>Проверка тел.</b> входящие запросы на лету, исходящие в тестах — <a href="sdk-python.md">sdk-python.md</a>.</td></tr>
+<tr><td>56 <span class="tag ok">решён</span></td><td><b>Потребители событий.</b> pull durable от ядра, 5 доставок с паузами — <a href="sdk-python.md">sdk-python.md</a>.</td></tr>
+<tr><td>57 <span class="tag ok">решён</span></td><td><b>Мёртвые письма.</b> SDK после пятой неудачи, ядро — по сигналу JetStream — <a href="sdk-python.md">sdk-python.md</a>.</td></tr>
+<tr><td>58 <span class="tag ok">решён</span></td><td><b>Идемпотентность.</b> дело модуля — <a href="sdk-python.md">sdk-python.md</a>.</td></tr>
+<tr><td>59 <span class="tag ok">решён</span></td><td><b>Потоки и бакеты в тестах.</b> фикстура по таблице контракта — <a href="sdk-python.md">sdk-python.md</a>.</td></tr>
+<tr><td>60 <span class="tag ok">решён</span></td><td><b>Файлы.</b> object store, сверка <code>sha256</code> — <a href="sdk-python.md">sdk-python.md</a>.</td></tr>
+<tr><td>61 <span class="tag ok">решён</span></td><td><b>Проверка пропуска.</b> <code>PyJWT</code>, только EdDSA — <a href="sdk-python.md">sdk-python.md</a>.</td></tr>
+<tr><td>62 <span class="tag ok">решён</span></td><td><b>Ключи вахтёра.</b> JWKS, кеш на минуту — <a href="sdk-python.md">sdk-python.md</a>.</td></tr>
+<tr><td>63 <span class="tag ok">решён</span></td><td><b>Канарейки.</b> набор для pytest с адаптером модуля — <a href="sdk-python.md">sdk-python.md</a>.</td></tr>
+<tr><td>64 <span class="tag ok">решён</span></td><td><b>Пульс, настройки, остановка, журнал.</b> 30 с, ответ о перезапуске, 30 с, JSON — <a href="sdk-python.md">sdk-python.md</a>.</td></tr>
+<tr><td>65 <span class="tag ok">решён</span></td><td><b>Тесты и типизация.</b> NATS из закреплённого образа, <code>mypy --strict</code> — <a href="sdk-python.md">sdk-python.md</a>.</td></tr>
+<tr><td>66 <span class="tag ok">решён</span></td><td><b>Версия и поставка.</b> <code>0.x</code>, PyPI на этапе 0б — <a href="sdk-python.md">sdk-python.md</a>.</td></tr>
 <tr><td>7 <span class="tag ok">решён</span></td><td><b>СУБД.</b> Postgres, см. решения.</td></tr>
 </table></div>
 
@@ -202,7 +220,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>3 <span class="tag ok">готово</span></td><td><b>Ядро и стек</b> — <a href="core.md">core.md</a>. Язык ядра, SDK модулей, установщик, веб-интерфейс.</td></tr>
 <tr><td>4 <span class="tag ok">готово</span></td><td><b>Переезд из secondme</b> — <a href="migration.md">migration.md</a>. Данные lake и знаний, порядок переключения.</td></tr>
 <tr><td>5 <span class="tag ok">готово</span></td><td><b>Ревизия сложности и оценка железа</b> — развилки 24–31, <a href="core.md">core.md</a>.</td></tr>
-<tr><td>6 <span class="tag open">идёт</span></td><td><b>Этап 0а: платформа для своих</b> — <a href="plan-stage0.md">plan-stage0.md</a>. Шаги 1–2 готовы (вход и оболочка — <a href="core-login.md">core-login.md</a>); шаг 3 — системные компоненты, <a href="core-system.md">core-system.md</a>.</td></tr>
+<tr><td>6 <span class="tag open">идёт</span></td><td><b>Этап 0а: платформа для своих</b> — <a href="plan-stage0.md">plan-stage0.md</a>. Шаги 1–3 готовы (вход и оболочка — <a href="core-login.md">core-login.md</a>, системные компоненты — <a href="core-system.md">core-system.md</a>); шаг 4 — SDK на Python, <a href="sdk-python.md">sdk-python.md</a>.</td></tr>
 </table></div>
 
 <h2>Из secondme</h2>
