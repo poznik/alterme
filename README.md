@@ -11,10 +11,23 @@
 
 ## Статус
 
-Проектирование. Кода пока нет: сначала решения и контракты, потом реализация.
+Этап 0а — платформа: [план](docs/plan-stage0.md). Ставить пока нечего.
 
 - [Архитектура и принятые решения](docs/architecture.html) — откройте файл в
   браузере.
+- [Контракты](docs/contracts/) и их [схемы](contracts/).
+
+## Разработка
+
+| Каталог | Что | Проверки |
+|---|---|---|
+| `core/` | ядро на Go | `go vet ./... && go test ./...` |
+| `core/web/` | веб ядра на TypeScript + React | `npm ci && npm run lint && npm test && npm run build` |
+| `sdk/python/` | SDK модулей и тесты схем | `uv sync && uv run ruff check && uv run pytest` |
+| `contracts/` | JSON Schema контрактов с примерами | в тестах SDK |
+| `modules/` | модули первой волны | появятся с шага 7 |
+
+Образ ядра: `docker build core` — под amd64 и arm64 его собирает CI.
 
 ## Лицензия
 

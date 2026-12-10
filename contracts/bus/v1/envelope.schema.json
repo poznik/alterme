@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/poznik/alterme/main/contracts/bus/v1/envelope.schema.json",
+  "title": "Bus message headers (CloudEvents 1.0, binary mode)",
+  "description": "NATS headers of every event and request. See docs/contracts/bus.md.",
+  "type": "object",
+  "required": ["ce-specversion", "ce-id", "ce-source", "ce-type", "ce-time", "content-type", "traceparent"],
+  "properties": {
+    "ce-specversion": {"const": "1.0"},
+    "ce-id": {"$ref": "#/$defs/ulid"},
+    "ce-source": {"type": "string", "pattern": "^alterme://[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 64},
+    "ce-type": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*(\\.[a-z0-9]+(-[a-z0-9]+)*)+\\.v[1-9][0-9]*$"},
+    "ce-time": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
+    "ce-subject": {"type": "string", "minLength": 1, "maxLength": 256},
+    "ce-dataschema": {"type": "string", "format": "uri"},
+    "content-type": {"const": "application/json"},
+    "ce-alterspheres": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*(,[a-z0-9]+(-[a-z0-9]+)*)*$"},
+    "ce-alterpass": {"type": "string", "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"},
+    "traceparent": {"type": "string", "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"},
+    "Nats-Msg-Id": {"$ref": "#/$defs/ulid"}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "ulid": {"type": "string", "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"}
+  }
+}

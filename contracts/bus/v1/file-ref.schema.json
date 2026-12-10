@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/poznik/alterme/main/contracts/bus/v1/file-ref.schema.json",
+  "title": "File reference",
+  "description": "A file in the recipient's inbox bucket, kept for 24 hours.",
+  "type": "object",
+  "required": ["ref"],
+  "properties": {
+    "ref": {
+      "type": "object",
+      "required": ["bucket", "key", "size", "sha256", "content_type"],
+      "properties": {
+        "bucket": {"type": "string", "pattern": "^in-[a-z0-9]+(-[a-z0-9]+)*$"},
+        "key": {"type": "string", "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"},
+        "size": {"type": "integer", "minimum": 0},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "content_type": {"type": "string", "pattern": "^[a-z]+/[a-z0-9.+-]+$"}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}
