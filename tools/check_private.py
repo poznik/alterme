@@ -35,6 +35,7 @@ SECRET_RULES = [
 ]
 NOREPLY = re.compile(r"(@users\.noreply\.github\.com|^noreply@github\.com)$", re.I)
 SELF = "tools/check_private.py"  # contains secret patterns by design
+EXCEPTIONS = Path(__file__).with_name("identity-exceptions.txt")
 
 
 def git(*args: str) -> bytes:
@@ -55,6 +56,13 @@ def load_denylist() -> list[re.Pattern] | None:
         if line and not line.startswith("#"):
             rules.append(re.compile(line, re.I))
     return rules
+
+
+def identity_exceptions() -> set[str]:
+    if not EXCEPTIONS.is_file():
+        return set()
+    lines = (line.split("#", 1)[0].strip() for line in EXCEPTIONS.read_text(encoding="utf-8").splitlines())
+    return {line.lower() for line in lines if line}
 
 
 def scan(name: str, data: bytes, deny: list[re.Pattern]) -> list[str]:
@@ -107,11 +115,12 @@ def main() -> int:
         for name in filter(None, git("ls-files", "-z").decode().split("\0")):
             found += scan(name, name.encode(), deny)
             found += scan(name, Path(name).read_bytes(), deny)
+        allowed = identity_exceptions()
         log = git("log", "--format=%H%x00%ae%x00%ce%x00%B%x01").decode("utf-8", errors="replace")
         for entry in filter(None, (e.strip() for e in log.split("\x01"))):
             sha, author, committer, body = entry.split("\0", 3)
             for email in {author, committer}:
-                if not NOREPLY.search(email):
+                if sha.lower() not in allowed and not NOREPLY.search(email):
                     found.append(f"коммит {sha[:10]}: адрес автора или коммитера не noreply")
             found += scan(f"коммит {sha[:10]}", body.encode(), deny)
 

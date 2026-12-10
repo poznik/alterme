@@ -1,0 +1,3 @@
+# Commits allowed to carry a non-noreply author or committer, one full SHA per line.
+# Add a line only with the owner's consent; the address itself never goes here.
+2f3277edeeb68c281da3ea488615512de115d267  # PR #1 squash-merged through GitHub, owner accepted on 2026-12-10
