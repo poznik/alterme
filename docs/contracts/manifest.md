@@ -43,6 +43,7 @@ uses:                           # что модуль зовёт у других
     - interface: stt.v1
       optional: true            # без него модуль работает, но голос не расшифровывает
   events: []                    # на что подписан
+  llm: []                       # операции модели — см. llm.md
 
 data:
   access: none                  # none | pass | service — см. «Доступ к данным»
