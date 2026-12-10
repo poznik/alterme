@@ -22,6 +22,7 @@ jobs:
         run: python3 tools/check_private.py --all ${{ github.event_name == 'push' && '--require-denylist' || '' }}
         env:
           ALTERME_DENYLIST: ${{ secrets.ALTERME_DENYLIST }}
+          ALTERME_ALLOWED_EMAILS: ${{ secrets.ALTERME_ALLOWED_EMAILS }}
       # The action fails on a root commit, so run the binary over the whole history.
       - name: Gitleaks
         run: |
