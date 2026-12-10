@@ -1,0 +1,49 @@
+manifest: 1
+id: collector-telegram
+version: 1.4.0
+name: Telegram
+summary: Читает чаты аккаунта Telegram и кладёт сообщения в сырьё.
+kind: collector
+license: Apache-2.0
+image: ghcr.io/example/alterme-collector-telegram@sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+instances: many
+provides:
+  events: [raw.record.v1]
+  rpc:
+    - interface: channel-history.v1
+  tools: []
+uses:
+  rpc:
+    - interface: raw.v1
+      methods: [sources.check]
+  events: []
+  ai:
+    - op: collector.voice
+      kind: stt
+      mode: job
+      optional: true
+data:
+  access: none
+config:
+  type: object
+  required: [api_id]
+  properties:
+    api_id: {type: integer, title: "API ID"}
+    history_days: {type: integer, title: "Сколько дней истории загрузить", default: 30}
+secrets:
+  - key: api_hash
+    title: API hash
+  - key: session
+    title: Сессия аккаунта
+    setup: login
+resources: {memory: 256M, cpu: 0.5}
+network:
+  internet: [api.telegram.org, "*.telegram.org"]
+storage:
+  volume: true
+  database: false
+backup: [volume]
+ui:
+  port: 8080
+  pages:
+    - {path: /, title: Чаты}

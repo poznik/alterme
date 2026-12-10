@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/poznik/alterme/main/contracts/bus/v1/error.schema.json",
+  "title": "Error body",
+  "description": "Body of any reply whose alter-status is not ok.",
+  "type": "object",
+  "required": ["code", "message"],
+  "properties": {
+    "code": {"type": "string", "pattern": "^[a-z0-9_]+$"},
+    "message": {"type": "string", "minLength": 1},
+    "details": {"type": "object"}
+  },
+  "additionalProperties": false
+}

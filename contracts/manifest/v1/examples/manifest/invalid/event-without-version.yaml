@@ -1,0 +1,13 @@
+manifest: 1
+id: demo
+version: 1.0.0
+name: Демо
+summary: Пробный модуль для проверки платформы.
+kind: other
+license: Apache-2.0
+image: ghcr.io/example/alterme-demo@sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+instances: one
+data:
+  access: pass
+provides:
+  events: [raw.record]

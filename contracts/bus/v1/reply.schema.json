@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/poznik/alterme/main/contracts/bus/v1/reply.schema.json",
+  "title": "Reply headers",
+  "description": "Extra NATS headers of a reply to a request. See docs/contracts/bus.md.",
+  "type": "object",
+  "required": ["alter-status"],
+  "properties": {
+    "alter-status": {"enum": ["ok", "bad_request", "denied", "not_found", "conflict", "unavailable", "timeout", "internal"]},
+    "retry-after": {"type": "string", "pattern": "^[0-9]{1,6}$"}
+  },
+  "additionalProperties": true
+}

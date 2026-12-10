@@ -1,0 +1,11 @@
+{
+  "ce-specversion": "1.0",
+  "ce-id": "01JF6Z8Q3K7M2N4P5R6S7T8V9W",
+  "ce-source": "alterme://telegram-home",
+  "ce-type": "raw.record.v1",
+  "ce-time": "2026-12-10T06:00:00Z",
+  "content-type": "application/json",
+  "ce-alterspheres": "personal,family",
+  "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+  "Nats-Msg-Id": "01JF6Z8Q3K7M2N4P5R6S7T8V9W"
+}
