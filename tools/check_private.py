@@ -61,7 +61,7 @@ def load_denylist() -> list[re.Pattern] | None:
     if broken:
         # Never print the rule itself: it is personal data.
         sys.exit(f"Стоп-список: правила {broken} не компилируются. Проверьте кодировку UTF-8.")
-    if "�" in text or re.search(r"\?{2,}", text):
+    if "Fffd" in text or re.search(r"\?{2,}", text):
         sys.exit("Стоп-список похож на испорченный кодировкой: вместо букв знаки вопроса.")
     return rules
 
