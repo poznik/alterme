@@ -82,7 +82,7 @@ func New(install, dockerSocket string, logger *slog.Logger) *Proxy {
 var (
 	versionPrefix = regexp.MustCompile(`^/v1\.[0-9]+/`)
 	objName       = `([A-Za-z0-9][A-Za-z0-9_.-]*)`
-	containerOp   = regexp.MustCompile(`^/containers/` + objName + `/(json|start|stop|restart|kill|wait)$`)
+	containerOp   = regexp.MustCompile(`^/containers/` + objName + `/(json|start|stop|restart|kill|wait|logs|archive)$`)
 	containerObj  = regexp.MustCompile(`^/containers/` + objName + `$`)
 	networkObj    = regexp.MustCompile(`^/networks/` + objName + `$`)
 	networkOp     = regexp.MustCompile(`^/networks/` + objName + `/connect$`)
@@ -184,6 +184,11 @@ func (p *Proxy) check(r *http.Request, path string) error {
 			return err
 		}
 		return p.ownVolume(r.Context(), volumeObj.FindStringSubmatch(path)[1])
+	case r.Method == http.MethodDelete && volumeObj.MatchString(path):
+		if err := onlyParams(q); err != nil {
+			return err
+		}
+		return p.ownVolume(r.Context(), volumeObj.FindStringSubmatch(path)[1])
 
 	case r.Method == http.MethodGet && path == "/containers/json":
 		if err := onlyParams(q, "all", "filters", "limit", "size"); err != nil {
@@ -208,6 +213,10 @@ func (p *Proxy) check(r *http.Request, path string) error {
 		if err := containerOpParams(r.Method, m[2], q); err != nil {
 			return err
 		}
+		if m[2] == "archive" {
+			// Reading a file of an image: the container was created, never run.
+			return p.ownIdleContainer(r.Context(), m[1])
+		}
 		return p.ownContainer(r.Context(), m[1])
 	case r.Method == http.MethodDelete && containerObj.MatchString(path):
 		if err := onlyParams(q, "force"); err != nil {
@@ -230,6 +239,16 @@ func containerOpParams(method, op string, q url.Values) error {
 		return onlyParams(q, "signal")
 	case method == http.MethodPost && op == "wait":
 		return onlyParams(q, "condition")
+	case method == http.MethodGet && op == "logs":
+		return onlyParams(q, "stdout", "stderr", "tail", "timestamps")
+	case method == http.MethodGet && op == "archive":
+		if err := onlyParams(q, "path"); err != nil {
+			return err
+		}
+		if q.Get("path") != ManifestPath {
+			return forbid("из контейнера читается только %s", ManifestPath)
+		}
+		return nil
 	}
 	return forbid("%s %s не разрешён", method, op)
 }
@@ -329,6 +348,15 @@ var errNotFound = errors.New("not found")
 
 // labelsOf asks Docker for the labels of an object.
 func (p *Proxy) labelsOf(ctx context.Context, path string, labels func([]byte) (map[string]string, error)) (map[string]string, error) {
+	b, err := p.inspect(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	return labels(b)
+}
+
+// inspect asks Docker for an object.
+func (p *Proxy) inspect(ctx context.Context, path string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker"+path, nil)
 	if err != nil {
 		return nil, err
@@ -344,11 +372,7 @@ func (p *Proxy) labelsOf(ctx context.Context, path string, labels func([]byte) (
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("inspect %s: HTTP %d", path, resp.StatusCode)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, err
-	}
-	return labels(b)
+	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 }
 
 func (p *Proxy) owned(ctx context.Context, kind, path string, labels func([]byte) (map[string]string, error)) error {
@@ -358,6 +382,31 @@ func (p *Proxy) owned(ctx context.Context, kind, path string, labels func([]byte
 	}
 	if l[LabelInstall] != p.install {
 		return forbid("%s не этой установки", kind)
+	}
+	return nil
+}
+
+// ManifestPath is the only file the core may read out of a container.
+const ManifestPath = "/alterme/manifest.yaml"
+
+// ownIdleContainer passes a container of this installation that has never run.
+func (p *Proxy) ownIdleContainer(ctx context.Context, id string) error {
+	b, err := p.inspect(ctx, "/containers/"+id+"/json")
+	if err != nil {
+		return err
+	}
+	var c struct {
+		Config struct{ Labels map[string]string }
+		State  struct{ Status string }
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return err
+	}
+	if c.Config.Labels[LabelInstall] != p.install {
+		return forbid("контейнер не этой установки")
+	}
+	if c.State.Status != "created" {
+		return forbid("файлы читаются только из незапущенного контейнера")
 	}
 	return nil
 }

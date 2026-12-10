@@ -38,6 +38,10 @@ type Config struct {
 	Logger    *slog.Logger
 	// Components reports the system components; nil shows none.
 	Components Components
+	// Catalog provides module manifests; nil shows an empty catalog.
+	Catalog Catalog
+	// Instances manages module instances; nil disables module operations.
+	Instances Instances
 }
 
 // Components is the supervisor of the system components as the API sees it.
@@ -68,6 +72,18 @@ func New(cfg Config) http.Handler {
 	mux.Handle("GET /api/core", h.requireSession(h.core))
 	mux.Handle("GET /api/components", h.requireSession(h.components))
 	mux.Handle("GET /api/components/events", h.requireSession(h.componentEvents))
+	mux.Handle("GET /api/catalog", h.requireSession(h.catalogSnapshot))
+	mux.Handle("POST /api/catalog/refresh", h.requireSession(h.catalogRefresh))
+	mux.Handle("GET /api/catalog/{id}/{version}", h.requireSession(h.catalogVersion))
+	mux.Handle("GET /api/instances", h.requireSession(h.instancesList))
+	mux.Handle("POST /api/instances", h.requireSession(h.instancesInstall))
+	mux.Handle("GET /api/instances/{name}", h.requireSession(h.instanceGet))
+	mux.Handle("PUT /api/instances/{name}/config", h.requireSession(h.instanceConfig))
+	mux.Handle("PUT /api/instances/{name}/secrets", h.requireSession(h.instanceSecrets))
+	mux.Handle("POST /api/instances/{name}/start", h.requireSession(h.instanceStart))
+	mux.Handle("POST /api/instances/{name}/stop", h.requireSession(h.instanceStop))
+	mux.Handle("DELETE /api/instances/{name}", h.requireSession(h.instanceRemove))
+	mux.Handle("GET /api/instances/{name}/logs", h.requireSession(h.instanceLogs))
 	mux.Handle("/api/", h.requireSession(func(w http.ResponseWriter, _ *http.Request, _ session) {
 		writeError(w, http.StatusNotFound, "not_found", "Нет такого метода.")
 	}))

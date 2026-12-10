@@ -13,7 +13,7 @@
     "summary": {"type": "string", "minLength": 1, "maxLength": 300},
     "kind": {"enum": ["collector", "storage", "access", "ai", "processing", "scenario", "delivery", "channel", "assistant", "action", "web", "other"]},
     "license": {"type": "string", "minLength": 1},
-    "image": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._/-]*(:[0-9]+)?(/[a-z0-9._-]+)*@sha256:[0-9a-f]{64}$"},
+    "image": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._/-]*(:[0-9]+)?(/[a-z0-9._-]+)*(@sha256:[0-9a-f]{64})?$", "description": "Repository; the catalog copy adds @sha256 of the image index."},
     "instances": {"enum": ["one", "many"]},
     "provides": {
       "type": "object",
@@ -23,8 +23,11 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["interface"],
-            "properties": {"interface": {"$ref": "#/$defs/interface"}},
+            "required": ["interface", "methods"],
+            "properties": {
+              "interface": {"$ref": "#/$defs/interface"},
+              "methods": {"type": "array", "items": {"$ref": "#/$defs/method"}, "minItems": 1, "uniqueItems": true}
+            },
             "additionalProperties": false
           }
         },

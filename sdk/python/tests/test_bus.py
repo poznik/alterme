@@ -26,7 +26,10 @@ from alterme.testing import run_module
 ECHO = {
     "manifest": 1,
     "id": "echo",
-    "provides": {"rpc": [{"interface": "echo.v1"}], "events": ["echo.said.v1"]},
+    "provides": {
+        "rpc": [{"interface": "echo.v1", "methods": ["say", "fail", "slow", "secret"]}],
+        "events": ["echo.said.v1"],
+    },
     "uses": {"rpc": [{"interface": "echo.v1", "methods": ["say", "fail", "slow", "secret"]}]},
     "data": {"access": "pass"},
 }
@@ -220,6 +223,38 @@ async def test_broken_envelope_goes_to_dead_letters_at_once(bus, server):
     assert dead.headers["alter-dl-reason"] == "envelope"
     assert dead.headers["alter-dl-deliveries"] == "1"
     assert not calls
+
+
+async def test_forged_source_on_event_goes_to_dead_letters(bus, server):
+    stream = await bus.events("echo.said.v1")
+    await bus.dead_letters()
+    await bus.consumer(stream, "listener", "echo.said.v1")
+    calls = []
+    listener = Module()
+
+    @listener.event("echo.said.v1")
+    async def on_said(evt):
+        calls.append(evt)
+
+    async with run_module(listener, instance="listener", manifest=LISTENER, server=server):
+        headers = envelope.build(instance="raw", type="echo.said.v1", msg_id=True)
+        await bus.js.publish("evt.echo.said.v1.echo", b"{}", headers=headers)
+        dead = await wait_dead_letter(bus)
+    assert dead.headers["alter-dl-reason"] == "envelope"
+    assert not calls
+
+
+async def test_forged_source_on_request(server, nc):
+    async with run_module(echo_app(), instance="echo", manifest=ECHO, server=server):
+        headers = envelope.build(instance="raw", type="echo.say.v1")
+        sub = await nc.subscribe("_INBOX.echo.forged", max_msgs=1)
+        await nc.publish("rpc.echo.v1.say", b"{}", reply="_INBOX.echo.forged", headers=headers)
+        reply = await sub.next_msg(timeout=2)
+        assert reply.headers["alter-status"] == "bad_request"
+        sub = await nc.subscribe("_INBOX.raw.honest", max_msgs=1)
+        await nc.publish("rpc.echo.v1.say", b"{}", reply="_INBOX.raw.honest", headers=headers)
+        reply = await sub.next_msg(timeout=2)
+        assert reply.headers["alter-status"] == "ok"
 
 
 async def test_long_handler_keeps_its_message(bus, server, monkeypatch):

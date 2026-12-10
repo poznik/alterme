@@ -1,0 +1,50 @@
+manifest: 1
+id: probe-net
+version: 1.0.0
+name: Проба с интернетом
+summary: Модуль приёмки с доступом в интернет.
+kind: other
+license: Apache-2.0
+image: 127.0.0.1:5000/alterme-probe-net
+instances: many
+provides:
+  rpc:
+    - interface: probe.v1
+      methods: [ping]
+  events:
+    - probe.pinged.v1
+uses:
+  rpc:
+    - interface: probe.v1
+      methods: [ping]
+  events:
+    - probe.pinged.v1
+data:
+  access: none
+network:
+  internet:
+    - example.com
+storage:
+  volume: true
+  database: true
+config:
+  type: object
+  required: [peer, host_addr, host_port]
+  properties:
+    greeting:
+      type: string
+      default: hello
+    peer:
+      type: string
+    host_addr:
+      type: string
+    host_port:
+      type: integer
+      minimum: 1
+      maximum: 65535
+    expect_internet:
+      type: boolean
+      default: true
+secrets:
+  - key: token
+    title: Тестовый секрет

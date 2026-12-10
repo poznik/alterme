@@ -11,7 +11,9 @@ from alterme.testing.canaries import CANARIES, CanaryFailure
 MANIFEST = {
     "manifest": 1,
     "id": "notes",
-    "provides": {"rpc": [{"interface": "notes.v1"}]},
+    "provides": {
+        "rpc": [{"interface": "notes.v1", "methods": ["records.get", "records.put", "pin"]}]
+    },
     "data": {"access": "pass"},
 }
 

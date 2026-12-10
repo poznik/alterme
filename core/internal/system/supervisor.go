@@ -38,6 +38,8 @@ type Docker interface {
 	ContainerInspect(ctx context.Context, name string) (container.InspectResponse, error)
 	ContainerCreate(ctx context.Context, name string, req container.CreateRequest) (string, error)
 	ContainerStart(ctx context.Context, name string) error
+	ContainerStop(ctx context.Context, name string, timeout time.Duration) error
+	ContainerRestart(ctx context.Context, name string, timeout time.Duration) error
 	ContainerWait(ctx context.Context, name string) (int64, error)
 	ContainerRemove(ctx context.Context, name string, force bool) error
 	Events(ctx context.Context, labels map[string]string, fn func(events.Message)) error
@@ -70,6 +72,30 @@ type Component interface {
 	Check(ctx context.Context) error
 }
 
+// Stoppable is a component that may be meant to stay stopped: a module the
+// operator stopped.
+type Stoppable interface {
+	WantRunning() bool
+}
+
+// Roled is a component that is not a system one: a module. Its role and extra
+// labels go on its container and volumes.
+type Roled interface {
+	Role() string
+	ExtraLabels() map[string]string
+}
+
+// Graced is a component that takes longer to start than the checks wait.
+type Graced interface {
+	Grace() time.Duration
+}
+
+// Networked is a component attached to extra networks after creation,
+// such as a module with internet access.
+type Networked interface {
+	ExtraNetworks() []string
+}
+
 // Component states shown on the Health page.
 const (
 	StateRunning     = "running"
@@ -90,20 +116,25 @@ const (
 
 // Kinds of incident log entries.
 const (
-	KindCreated      = "created"
-	KindMissing      = "missing"
-	KindRecreated    = "recreated"
-	KindRestarted    = "restarted"
-	KindStarted      = "started"
-	KindExited       = "exited"
-	KindOOM          = "oom"
-	KindFailing      = "failing"
-	KindUnhealthy    = "unhealthy"
-	KindHealthy      = "healthy"
-	KindReloaded     = "reloaded"
-	KindReloadFailed = "reload_failed"
-	KindUnavailable  = "unavailable"
-	KindAvailable    = "available"
+	KindCreated       = "created"
+	KindMissing       = "missing"
+	KindRecreated     = "recreated"
+	KindRestarted     = "restarted"
+	KindStarted       = "started"
+	KindExited        = "exited"
+	KindOOM           = "oom"
+	KindFailing       = "failing"
+	KindUnhealthy     = "unhealthy"
+	KindHealthy       = "healthy"
+	KindReloaded      = "reloaded"
+	KindReloadFailed  = "reload_failed"
+	KindUnavailable   = "unavailable"
+	KindAvailable     = "available"
+	KindInstalled     = "installed"
+	KindInstallFailed = "install_failed"
+	KindRemoved       = "removed"
+	KindSilent        = "silent"
+	KindConfigApplied = "config_applied"
 )
 
 // DockerComponent is the name of the Docker connection in states and the log.
@@ -156,10 +187,12 @@ type Config struct {
 
 // Supervisor keeps the components running.
 type Supervisor struct {
-	cfg   Config
-	comps []Component
+	cfg Config
+
+	pass sync.Mutex // one pass over Docker at a time
 
 	mu     sync.Mutex
+	comps  []Component
 	docker Status
 	states map[string]*compState
 
@@ -182,22 +215,78 @@ func New(cfg Config) *Supervisor {
 	}
 }
 
-// Add registers a component.
+// Add registers a component; a component of the same name is replaced.
 func (s *Supervisor) Add(c Component) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, old := range s.comps {
+		if old.Name() == c.Name() {
+			s.comps[i] = c
+			return
+		}
+	}
 	s.comps = append(s.comps, c)
 	s.states[c.Name()] = &compState{Status: Status{Name: c.Name(), State: StateUnknown, Health: HealthUnknown}}
 }
 
-// Statuses returns Docker and every component, in the order added.
+// Remove forgets a component. Its container stays: removing it is the
+// caller's business.
+func (s *Supervisor) Remove(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, c := range s.comps {
+		if c.Name() == name {
+			s.comps = append(s.comps[:i:i], s.comps[i+1:]...)
+			break
+		}
+	}
+	delete(s.states, name)
+}
+
+func (s *Supervisor) components() []Component {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Component(nil), s.comps...)
+}
+
+func isSystem(c Component) bool {
+	_, ok := c.(Roled)
+	return !ok
+}
+
+// Statuses returns Docker and every system component, in the order added.
 func (s *Supervisor) Statuses() []Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := []Status{s.docker}
 	for _, c := range s.comps {
-		out = append(out, s.states[c.Name()].Status)
+		if isSystem(c) {
+			out = append(out, s.states[c.Name()].Status)
+		}
 	}
 	return out
 }
+
+// Status returns the state of one component.
+func (s *Supervisor) Status(name string) (Status, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.states[name]
+	if !ok {
+		return Status{}, false
+	}
+	return st.Status, true
+}
+
+// DockerStatus returns the state of the Docker connection.
+func (s *Supervisor) DockerStatus() Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.docker
+}
+
+// Poke asks for a pass soon.
+func (s *Supervisor) Poke() { s.poke() }
 
 // Events returns the incident log, newest first.
 func (s *Supervisor) Events(ctx context.Context, limit int, before int64) ([]store.ComponentEvent, error) {
@@ -223,6 +312,19 @@ func (s *Supervisor) poke() {
 	case s.wake <- struct{}{}:
 	default:
 	}
+}
+
+// labelsOf are the labels of a component's container and volumes.
+func (s *Supervisor) labelsOf(c Component) map[string]string {
+	r, ok := c.(Roled)
+	if !ok {
+		return s.Labels("system", c.Name())
+	}
+	l := s.Labels(r.Role(), c.Name())
+	for k, v := range r.ExtraLabels() {
+		l[k] = v
+	}
+	return l
 }
 
 // Labels of every object of the installation.
@@ -323,6 +425,8 @@ func (s *Supervisor) Reconcile(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
+	s.pass.Lock()
+	defer s.pass.Unlock()
 	err := s.cfg.Docker.Ping(ctx)
 	s.setDocker(ctx, err)
 	if err != nil {
@@ -332,13 +436,49 @@ func (s *Supervisor) Reconcile(ctx context.Context) {
 	if err := s.ensureNetwork(ctx); err != nil {
 		s.cfg.Logger.Warn("installation network", "err", err)
 	}
-	for _, c := range s.comps {
+	for _, c := range s.components() {
 		if err := s.reconcileOne(ctx, c); err != nil && ctx.Err() == nil {
 			s.cfg.Logger.Warn("reconcile component", "component", c.Name(), "err", err)
 			s.update(c.Name(), func(st *compState) { st.Message = err.Error() })
 		}
 	}
 }
+
+// ReconcileComponent brings one component to its desired state now and
+// returns what went wrong: the installation of a module waits for it.
+func (s *Supervisor) ReconcileComponent(ctx context.Context, name string) error {
+	s.pass.Lock()
+	defer s.pass.Unlock()
+	c := s.component(name)
+	if c == nil {
+		return fmt.Errorf("компонента %s нет", name)
+	}
+	if err := s.reconcileOne(ctx, c); err != nil {
+		s.update(name, func(st *compState) { st.Message = err.Error() })
+		return err
+	}
+	return nil
+}
+
+// Restart restarts a running component on purpose, e.g. a module that went
+// silent, and records why.
+func (s *Supervisor) Restart(ctx context.Context, name, kind, reason string) error {
+	now := s.cfg.Now()
+	s.update(name, func(st *compState) { st.expectStop, st.expectStart = now, now })
+	if err := s.cfg.Docker.ContainerRestart(ctx, s.ContainerName(name), StopTimeout); err != nil {
+		return err
+	}
+	c := s.component(name)
+	if c != nil {
+		s.markStarted(name, c.Image().String())
+	}
+	s.Record(ctx, name, kind, reason, nil)
+	return nil
+}
+
+// StopTimeout is how long a stopped container gets before it is killed: 30 s
+// for the module and some slack.
+const StopTimeout = 35 * time.Second
 
 // ensureNetwork creates the installation network and connects the core to it.
 func (s *Supervisor) ensureNetwork(ctx context.Context) error {
@@ -380,12 +520,19 @@ func (s *Supervisor) specOf(c Component) (container.CreateRequest, string) {
 		spec.Config = &container.Config{}
 	}
 	spec.Config.Image = c.Image().Ref()
-	labels := s.Labels("system", c.Name())
+	labels := s.labelsOf(c)
 	for k, v := range spec.Config.Labels {
 		labels[k] = v
 	}
 	spec.Config.Labels = labels
-	b, _ := json.Marshal(spec)
+	var extra []string
+	if nc, ok := c.(Networked); ok {
+		extra = nc.ExtraNetworks()
+	}
+	b, _ := json.Marshal(struct {
+		Spec          container.CreateRequest
+		ExtraNetworks []string
+	}{spec, extra})
 	sum := sha256.Sum256(b)
 	hash := hex.EncodeToString(sum[:16])
 	labels[dockerproxy.LabelSpec] = hash
@@ -420,6 +567,9 @@ func (s *Supervisor) reconcileOne(ctx context.Context, c Component) error {
 	running := !missing && ctr.State != nil && ctr.State.Running
 	if err := c.Prepare(ctx, running); err != nil {
 		return err
+	}
+	if sc, ok := c.(Stoppable); ok && !sc.WantRunning() {
+		return s.keepStopped(ctx, name, cname, missing, running)
 	}
 
 	switch {
@@ -516,6 +666,27 @@ func (s *Supervisor) reconcileOne(ctx context.Context, c Component) error {
 	return nil
 }
 
+// keepStopped stops a component meant to stay stopped.
+func (s *Supervisor) keepStopped(ctx context.Context, name, cname string, missing, running bool) error {
+	now := s.cfg.Now()
+	if running {
+		s.update(name, func(st *compState) { st.expectStop = now })
+		if err := s.cfg.Docker.ContainerStop(ctx, cname, StopTimeout); err != nil && !errors.Is(err, docker.ErrNotFound) {
+			return err
+		}
+	}
+	msg := ""
+	if missing {
+		msg = "контейнер создастся при запуске"
+	}
+	s.update(name, func(st *compState) {
+		st.set(StateStopped, now, msg)
+		st.Health = HealthUnknown
+		st.crashes, st.failingShown, st.nextStart = nil, false, time.Time{}
+	})
+	return nil
+}
+
 func (s *Supervisor) markStarted(name, image string) {
 	now := s.cfg.Now()
 	s.update(name, func(st *compState) {
@@ -548,7 +719,7 @@ func (s *Supervisor) create(ctx context.Context, c Component, cname string, spec
 		return err
 	}
 	for _, v := range c.Volumes() {
-		if err := s.cfg.Docker.VolumeCreate(ctx, volume.CreateRequest{Name: v, Labels: s.Labels("system", name)}); err != nil {
+		if err := s.cfg.Docker.VolumeCreate(ctx, volume.CreateRequest{Name: v, Labels: s.labelsOf(c)}); err != nil {
 			return err
 		}
 	}
@@ -557,6 +728,13 @@ func (s *Supervisor) create(ctx context.Context, c Component, cname string, spec
 	}
 	if _, err := s.cfg.Docker.ContainerCreate(ctx, cname, spec); err != nil {
 		return err
+	}
+	if nc, ok := c.(Networked); ok {
+		for _, netName := range nc.ExtraNetworks() {
+			if err := s.cfg.Docker.NetworkConnect(ctx, netName, cname); err != nil {
+				return err
+			}
+		}
 	}
 	s.update(name, func(st *compState) { st.expectStart = s.cfg.Now() })
 	if err := s.cfg.Docker.ContainerStart(ctx, cname); err != nil {
@@ -567,7 +745,7 @@ func (s *Supervisor) create(ctx context.Context, c Component, cname string, spec
 }
 
 func (s *Supervisor) component(name string) Component {
-	for _, c := range s.comps {
+	for _, c := range s.components() {
 		if c.Name() == name {
 			return c
 		}
@@ -660,13 +838,21 @@ func (s *Supervisor) HandleEvent(m events.Message) {
 
 // CheckAll runs the checks that are due; force runs every check.
 func (s *Supervisor) CheckAll(ctx context.Context, force bool) {
-	for _, c := range s.comps {
+	for _, c := range s.components() {
 		name := c.Name()
 		now := s.cfg.Now()
+		grace := graceAfterRun
+		if g, ok := c.(Graced); ok {
+			grace = g.Grace()
+		}
 		due, running := false, false
 		var since time.Time
 		s.mu.Lock()
-		st := s.states[name]
+		st, ok := s.states[name]
+		if !ok {
+			s.mu.Unlock()
+			continue
+		}
 		running = st.State == StateRunning || st.State == StateStarting || st.State == StateFailing
 		since = st.runningSince
 		every := checkEvery
@@ -702,7 +888,7 @@ func (s *Supervisor) CheckAll(ctx context.Context, force bool) {
 				}
 				return
 			}
-			if now.Sub(since) < graceAfterRun && st.Health != HealthHealthy {
+			if now.Sub(since) < grace && st.Health != HealthHealthy {
 				st.Message = "запускается: " + err.Error()
 				return
 			}

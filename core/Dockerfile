@@ -24,7 +24,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 # distroless has no shell: create the directories here and copy them over.
 # /run/alterme/* are mount points of volumes shared with the proxy and the
 # system components.
-RUN mkdir -p /out/data /out/run/alterme/proxy /out/run/alterme/nats /out/run/alterme/postgres
+RUN mkdir -p /out/data /out/run/alterme/proxy /out/run/alterme/nats /out/run/alterme/postgres /out/run/alterme/instances
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=core /out/alterme-core /alterme-core

@@ -7,15 +7,19 @@ export type Session =
 
 export type CoreInfo = { version: string; startedAt: string };
 
+export type FieldError = { path: string; message: string };
+
 /** An answer of the core other than success. */
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly fields?: FieldError[];
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, fields?: FieldError[]) {
     super(message);
     this.status = status;
     this.code = code;
+    if (fields && fields.length > 0) this.fields = fields;
   }
 }
 
@@ -27,7 +31,7 @@ export function setUnauthorizedHandler(fn: (() => void) | null): void {
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null;
+  return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
 export function parseAccount(v: unknown): Account | null {
@@ -123,8 +127,13 @@ export function parseComponentEvent(v: unknown): ComponentEvent | null {
 
 function parseList<T>(v: unknown, key: string, item: (x: unknown) => T | null): T[] | null {
   if (!isRecord(v) || !Array.isArray(v[key])) return null;
+  return parseArray(v[key], item);
+}
+
+function parseArray<T>(arr: unknown, item: (x: unknown) => T | null): T[] | null {
+  if (!Array.isArray(arr)) return null;
   const out: T[] = [];
-  for (const x of v[key] as unknown[]) {
+  for (const x of arr) {
     const p = item(x);
     if (!p) return null;
     out.push(p);
@@ -132,12 +141,204 @@ function parseList<T>(v: unknown, key: string, item: (x: unknown) => T | null): 
   return out;
 }
 
+function parseStringArray(v: unknown): string[] | null {
+  if (!Array.isArray(v)) return null;
+  const out: string[] = [];
+  for (const x of v) {
+    if (typeof x !== "string") return null;
+    out.push(x);
+  }
+  return out;
+}
+
+export type CatalogModule = {
+  id: string;
+  name: string;
+  summary: string;
+  kind: string;
+  versions: string[];
+};
+
+export type CatalogSnapshot = {
+  source: string;
+  fetchedAt?: string;
+  error?: string;
+  modules: CatalogModule[];
+};
+
+export type ConsentLine = { kind: string; text: string };
+export type SecretSpec = { key: string; title: string; setup?: string };
+
+export type CatalogVersion = {
+  manifest: Record<string, unknown>;
+  rights: ConsentLine[];
+  rightsSha256: string;
+  configSchema?: Record<string, unknown>;
+  secrets: SecretSpec[];
+  defaultName: string;
+};
+
+export type InstanceCheck = { name: string; status: string; message?: string };
+
+export type InstanceSummary = {
+  name: string;
+  module: string;
+  version: string;
+  phase: string;
+  desired: string;
+  state: string;
+  status: string;
+  message?: string;
+  since?: string;
+};
+
+export type SecretState = SecretSpec & { set: boolean };
+
+export type InstanceDetail = InstanceSummary & {
+  checks: InstanceCheck[];
+  config: Record<string, unknown>;
+  configSchema?: Record<string, unknown>;
+  secrets: SecretState[];
+  rights: ConsentLine[];
+};
+
+export function parseCatalogModule(v: unknown): CatalogModule | null {
+  if (!isRecord(v)) return null;
+  const { id, name, summary, kind } = v;
+  const versions = parseStringArray(v.versions);
+  if (
+    typeof id !== "string" ||
+    typeof name !== "string" ||
+    typeof summary !== "string" ||
+    typeof kind !== "string" ||
+    !versions
+  )
+    return null;
+  return { id, name, summary, kind, versions };
+}
+
+export function parseCatalogSnapshot(v: unknown): CatalogSnapshot | null {
+  if (!isRecord(v)) return null;
+  const source = typeof v.source === "string" ? v.source : "";
+  const fetchedAt = optString(v.fetched_at);
+  const error = optString(v.error);
+  const modules = parseList(v, "modules", parseCatalogModule);
+  if (fetchedAt === null || error === null || !modules) return null;
+  const out: CatalogSnapshot = { source, modules };
+  if (fetchedAt) out.fetchedAt = fetchedAt;
+  if (error) out.error = error;
+  return out;
+}
+
+function parseConsentLine(v: unknown): ConsentLine | null {
+  if (!isRecord(v) || typeof v.kind !== "string" || typeof v.text !== "string") return null;
+  return { kind: v.kind, text: v.text };
+}
+
+function parseSecretSpec(v: unknown): SecretSpec | null {
+  if (!isRecord(v) || typeof v.key !== "string" || typeof v.title !== "string") return null;
+  const setup = optString(v.setup);
+  if (setup === null) return null;
+  const out: SecretSpec = { key: v.key, title: v.title };
+  if (setup) out.setup = setup;
+  return out;
+}
+
+export function parseCatalogVersion(v: unknown): CatalogVersion | null {
+  if (!isRecord(v)) return null;
+  if (!isRecord(v.manifest)) return null;
+  const rights = parseArray(v.rights, parseConsentLine);
+  const secrets = parseArray(v.secrets, parseSecretSpec);
+  if (
+    !rights ||
+    !secrets ||
+    typeof v.rights_sha256 !== "string" ||
+    typeof v.default_name !== "string"
+  )
+    return null;
+  if (v.config_schema !== undefined && v.config_schema !== null && !isRecord(v.config_schema)) return null;
+  return {
+    manifest: v.manifest,
+    rights,
+    rightsSha256: v.rights_sha256,
+    configSchema: isRecord(v.config_schema) ? v.config_schema : undefined,
+    secrets,
+    defaultName: v.default_name,
+  };
+}
+
+export function parseInstanceSummary(v: unknown): InstanceSummary | null {
+  if (!isRecord(v)) return null;
+  const { name, module: mod, version, phase, desired, state, status } = v;
+  if (
+    typeof name !== "string" ||
+    typeof mod !== "string" ||
+    typeof version !== "string" ||
+    typeof phase !== "string" ||
+    typeof desired !== "string" ||
+    typeof state !== "string" ||
+    typeof status !== "string"
+  )
+    return null;
+  const message = optString(v.message);
+  const since = optString(v.since);
+  if (message === null || since === null) return null;
+  const out: InstanceSummary = { name, module: mod, version, phase, desired, state, status };
+  if (message) out.message = message;
+  if (since) out.since = since;
+  return out;
+}
+
+function parseInstanceCheck(v: unknown): InstanceCheck | null {
+  if (!isRecord(v) || typeof v.name !== "string" || typeof v.status !== "string") return null;
+  const message = optString(v.message);
+  if (message === null) return null;
+  const out: InstanceCheck = { name: v.name, status: v.status };
+  if (message) out.message = message;
+  return out;
+}
+
+function parseSecretState(v: unknown): SecretState | null {
+  const base = parseSecretSpec(v);
+  if (!base || !isRecord(v) || typeof v.set !== "boolean") return null;
+  return { ...base, set: v.set };
+}
+
+export function parseInstanceDetail(v: unknown): InstanceDetail | null {
+  const sum = parseInstanceSummary(v);
+  if (!sum || !isRecord(v)) return null;
+  const checks = parseArray(v.checks, parseInstanceCheck);
+  const secrets = parseArray(v.secrets, parseSecretState);
+  const rights = parseArray(v.rights, parseConsentLine);
+  if (!checks || !secrets || !rights || !isRecord(v.config)) return null;
+  if (v.config_schema !== undefined && v.config_schema !== null && !isRecord(v.config_schema)) return null;
+  return {
+    ...sum,
+    checks,
+    config: v.config,
+    configSchema: isRecord(v.config_schema) ? v.config_schema : undefined,
+    secrets,
+    rights,
+  };
+}
+
+function parseFieldErrors(v: unknown): FieldError[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: FieldError[] = [];
+  for (const x of v) {
+    if (isRecord(x) && typeof x.path === "string" && typeof x.message === "string") {
+      out.push({ path: x.path, message: x.message });
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 /** Paths whose 401 is an answer, not a lost session. */
 const authPaths = new Set(["/api/login", "/api/setup", "/api/session"]);
 
 /** Calls the core API and returns the parsed JSON body, or null for 204. */
 export async function request(
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "PUT" | "DELETE",
   path: string,
   body?: unknown,
   signal?: AbortSignal,
@@ -163,7 +364,8 @@ export async function request(
   const code = isRecord(data) && typeof data.error === "string" ? data.error : "http_" + res.status;
   const message =
     isRecord(data) && typeof data.message === "string" ? data.message : "Ядро ответило ошибкой " + res.status + ".";
-  throw new ApiError(res.status, code, message);
+  const fields = isRecord(data) ? parseFieldErrors(data.fields) : undefined;
+  throw new ApiError(res.status, code, message, fields);
 }
 
 export async function fetchSession(signal?: AbortSignal): Promise<Session> {
@@ -189,6 +391,93 @@ export async function fetchComponentEvents(limit: number, signal?: AbortSignal):
   const list = parseList(body, "events", parseComponentEvent);
   if (!list) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
   return list;
+}
+
+export async function fetchCatalog(signal?: AbortSignal): Promise<CatalogSnapshot> {
+  const snap = parseCatalogSnapshot(await request("GET", "/api/catalog", undefined, signal));
+  if (!snap) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  return snap;
+}
+
+export async function refreshCatalog(): Promise<CatalogSnapshot> {
+  const snap = parseCatalogSnapshot(await request("POST", "/api/catalog/refresh"));
+  if (!snap) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  return snap;
+}
+
+export async function fetchCatalogVersion(id: string, version: string, signal?: AbortSignal): Promise<CatalogVersion> {
+  const path = `/api/catalog/${encodeURIComponent(id)}/${encodeURIComponent(version)}`;
+  const ver = parseCatalogVersion(await request("GET", path, undefined, signal));
+  if (!ver) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  return ver;
+}
+
+export async function fetchInstances(signal?: AbortSignal): Promise<InstanceSummary[]> {
+  const list = parseList(await request("GET", "/api/instances", undefined, signal), "instances", parseInstanceSummary);
+  if (!list) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  return list;
+}
+
+export type InstallInput = {
+  module: string;
+  version: string;
+  name: string;
+  config: Record<string, unknown>;
+  secrets: Record<string, string>;
+  rightsSha256: string;
+};
+
+export async function installInstance(f: InstallInput): Promise<InstanceSummary> {
+  const res = parseInstanceSummary(
+    await request("POST", "/api/instances", {
+      module: f.module,
+      version: f.version,
+      name: f.name,
+      config: f.config,
+      secrets: f.secrets,
+      rights_sha256: f.rightsSha256,
+    }),
+  );
+  if (!res) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  return res;
+}
+
+export async function fetchInstance(name: string, signal?: AbortSignal): Promise<InstanceDetail> {
+  const det = parseInstanceDetail(await request("GET", `/api/instances/${encodeURIComponent(name)}`, undefined, signal));
+  if (!det) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  return det;
+}
+
+export async function updateInstanceConfig(name: string, config: Record<string, unknown>): Promise<{ restarted: boolean }> {
+  const res = await request("PUT", `/api/instances/${encodeURIComponent(name)}/config`, { config });
+  if (!isRecord(res) || typeof res.restarted !== "boolean") {
+    throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  }
+  return { restarted: res.restarted };
+}
+
+export async function updateInstanceSecrets(name: string, secrets: Record<string, string>): Promise<void> {
+  await request("PUT", `/api/instances/${encodeURIComponent(name)}/secrets`, secrets);
+}
+
+export async function startInstance(name: string): Promise<void> {
+  await request("POST", `/api/instances/${encodeURIComponent(name)}/start`);
+}
+
+export async function stopInstance(name: string): Promise<void> {
+  await request("POST", `/api/instances/${encodeURIComponent(name)}/stop`);
+}
+
+export async function removeInstance(name: string, confirm: string): Promise<void> {
+  await request("DELETE", `/api/instances/${encodeURIComponent(name)}`, { confirm });
+}
+
+export async function fetchInstanceLogs(name: string, tail = 200, signal?: AbortSignal): Promise<string> {
+  const res = await request("GET", `/api/instances/${encodeURIComponent(name)}/logs?tail=${tail}`, undefined, signal);
+  if (!isRecord(res) || typeof res.logs !== "string") {
+    throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  }
+  return res.logs;
 }
 
 export type SetupForm = { code: string; login: string; password: string; snapshotPassword: string };

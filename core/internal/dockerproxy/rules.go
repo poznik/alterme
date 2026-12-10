@@ -15,6 +15,8 @@ import (
 var (
 	nameRe    = regexp.MustCompile(`^` + objName + `$`)
 	imageIDRe = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	// subpathRe: one plain directory name inside the volume, never "..".
+	subpathRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 )
 
 // Roles a container created through the proxy may have. The core and the
@@ -245,6 +247,9 @@ func (p *Proxy) checkMount(m mount.Mount) error {
 		}
 		if m.VolumeOptions != nil && m.VolumeOptions.DriverConfig != nil {
 			return forbid("драйвер тома в монтировании не разрешён")
+		}
+		if m.VolumeOptions != nil && m.VolumeOptions.Subpath != "" && !subpathRe.MatchString(m.VolumeOptions.Subpath) {
+			return forbid("подкаталог тома %q не разрешён", m.VolumeOptions.Subpath)
 		}
 	case mount.TypeTmpfs:
 		if m.Source != "" {

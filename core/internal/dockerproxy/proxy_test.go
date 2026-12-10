@@ -38,7 +38,7 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return other
 	}
-	path := strings.TrimPrefix(r.URL.Path, "/v1.44")
+	path := strings.TrimPrefix(r.URL.Path, "/v1.45")
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	w.Header().Set("Content-Type", "application/json")
 	switch {
@@ -47,7 +47,14 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"Config": map[string]any{"Labels": labels(parts[1])}})
+		state := "running"
+		if strings.HasSuffix(parts[1], "-manifest") {
+			state = "created"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Config": map[string]any{"Labels": labels(parts[1])},
+			"State":  map[string]any{"Status": state},
+		})
 	case r.Method == http.MethodGet && (parts[0] == "networks" || parts[0] == "volumes") && len(parts) == 2:
 		_ = json.NewEncoder(w).Encode(map[string]any{"Labels": labels(parts[1])})
 	default:
@@ -125,16 +132,16 @@ func goodCreate() container.CreateRequest {
 
 func TestCreateAllowed(t *testing.T) {
 	p, fake := newTestProxy(t)
-	w := send(p, http.MethodPost, "/v1.44/containers/create?name=alterme-nats", goodCreate())
+	w := send(p, http.MethodPost, "/v1.45/containers/create?name=alterme-nats", goodCreate())
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body)
 	}
-	if !fake.reached(http.MethodPost, "/v1.44/containers/create") {
+	if !fake.reached(http.MethodPost, "/v1.45/containers/create") {
 		t.Fatal("create did not reach Docker")
 	}
 	// Docker gets the re-encoded value that was checked.
 	var got container.CreateRequest
-	if err := json.Unmarshal([]byte(fake.body["/v1.44/containers/create"]), &got); err != nil {
+	if err := json.Unmarshal([]byte(fake.body["/v1.45/containers/create"]), &got); err != nil {
 		t.Fatal(err)
 	}
 	if got.Image != pinned || got.HostConfig.Privileged {
@@ -180,11 +187,11 @@ func TestCreateRefused(t *testing.T) {
 			p, fake := newTestProxy(t)
 			req := goodCreate()
 			mutate(&req)
-			w := send(p, http.MethodPost, "/v1.44/containers/create?name=alterme-nats", req)
+			w := send(p, http.MethodPost, "/v1.45/containers/create?name=alterme-nats", req)
 			if w.Code != http.StatusForbidden {
 				t.Fatalf("status %d, want 403: %s", w.Code, w.Body)
 			}
-			if fake.reached(http.MethodPost, "/v1.44/containers/create") {
+			if fake.reached(http.MethodPost, "/v1.45/containers/create") {
 				t.Fatal("refused create reached Docker")
 			}
 		})
@@ -195,13 +202,13 @@ func TestCreateRefusesUnknownFieldAndForeignName(t *testing.T) {
 	p, _ := newTestProxy(t)
 	b, _ := json.Marshal(goodCreate())
 	withExtra := strings.Replace(string(b), `{`, `{"Futuristic":true,`, 1)
-	if w := send(p, http.MethodPost, "/v1.44/containers/create?name=alterme-nats", withExtra); w.Code != http.StatusForbidden {
+	if w := send(p, http.MethodPost, "/v1.45/containers/create?name=alterme-nats", withExtra); w.Code != http.StatusForbidden {
 		t.Fatalf("unknown field: status %d", w.Code)
 	}
-	if w := send(p, http.MethodPost, "/v1.44/containers/create?name=nats", goodCreate()); w.Code != http.StatusForbidden {
+	if w := send(p, http.MethodPost, "/v1.45/containers/create?name=nats", goodCreate()); w.Code != http.StatusForbidden {
 		t.Fatalf("foreign name: status %d", w.Code)
 	}
-	if w := send(p, http.MethodPost, "/v1.44/containers/create?name=alterme-nats&exotic=1", goodCreate()); w.Code != http.StatusForbidden {
+	if w := send(p, http.MethodPost, "/v1.45/containers/create?name=alterme-nats&exotic=1", goodCreate()); w.Code != http.StatusForbidden {
 		t.Fatalf("unknown param: status %d", w.Code)
 	}
 }
@@ -226,7 +233,7 @@ func TestVolumeAndNetworkCreate(t *testing.T) {
 			"Options": map[string]string{"com.docker.network.bridge.name": "docker0"}}, 403},
 	}
 	for _, c := range cases {
-		if w := send(p, http.MethodPost, "/v1.44"+c.path, c.body); w.Code != c.status {
+		if w := send(p, http.MethodPost, "/v1.45"+c.path, c.body); w.Code != c.status {
 			t.Errorf("%s: status %d, want %d: %s", c.name, w.Code, c.status, w.Body)
 		}
 	}
@@ -252,17 +259,27 @@ func TestOwnership(t *testing.T) {
 		{"POST", "/networks/alterme/connect", map[string]string{"Container": "alterme-core"}, 200},
 		{"POST", "/networks/alterme/connect", map[string]string{"Container": "web"}, 403},
 		{"POST", "/networks/bridge/connect", map[string]string{"Container": "alterme-core"}, 403},
+		{"DELETE", "/volumes/alterme-mod-demo", nil, 200},
+		{"DELETE", "/volumes/data", nil, 403},
+		{"DELETE", "/volumes/alterme-mod-demo?force=1", nil, 403},
+		{"GET", "/containers/alterme-mod-demo/logs?stdout=1&stderr=1&tail=200", nil, 200},
+		{"GET", "/containers/alterme-mod-demo/logs?follow=1", nil, 403},
+		{"GET", "/containers/web/logs?stdout=1", nil, 403},
+		{"GET", "/containers/alterme-mod-demo-manifest/archive?path=" + url.QueryEscape(ManifestPath), nil, 200},
+		{"GET", "/containers/alterme-mod-demo/archive?path=" + url.QueryEscape(ManifestPath), nil, 403},
+		{"GET", "/containers/alterme-mod-demo-manifest/archive?path=/etc/passwd", nil, 403},
+		{"GET", "/containers/web-manifest/archive?path=" + url.QueryEscape(ManifestPath), nil, 403},
 	}
 	for _, c := range cases {
 		var body any
 		if c.body != nil {
 			body = c.body
 		}
-		if w := send(p, c.method, "/v1.44"+c.path, body); w.Code != c.status {
+		if w := send(p, c.method, "/v1.45"+c.path, body); w.Code != c.status {
 			t.Errorf("%s %s: status %d, want %d: %s", c.method, c.path, w.Code, c.status, w.Body)
 		}
 	}
-	if fake.reached("POST", "/v1.44/containers/postgres/stop") {
+	if fake.reached("POST", "/v1.45/containers/postgres/stop") {
 		t.Fatal("foreign stop reached Docker")
 	}
 }
@@ -280,19 +297,18 @@ func TestDeniedPaths(t *testing.T) {
 		{"POST", "/swarm/init"},
 		{"POST", "/plugins/pull"},
 		{"POST", "/containers/prune"},
-		{"DELETE", "/volumes/alterme-nats"},
 		{"DELETE", "/networks/alterme"},
 		{"POST", "/images/create?fromImage=nats&tag=latest"},
 		{"POST", "/images/create?fromImage=nats:latest"},
 		{"POST", "/images/create?fromSrc=http://example.com/x.tar"},
-		{"GET", "/containers/alterme-nats/logs"},
+		{"PUT", "/containers/alterme-mod-demo-manifest/archive?path=" + url.QueryEscape(ManifestPath)},
 		{"POST", "/containers/alterme-nats%2F..%2F..%2Finfo/start"},
 	} {
-		if w := send(p, c.method, "/v1.44"+c.path, nil); w.Code != http.StatusForbidden {
+		if w := send(p, c.method, "/v1.45"+c.path, nil); w.Code != http.StatusForbidden {
 			t.Errorf("%s %s: status %d, want 403", c.method, c.path, w.Code)
 		}
 	}
-	if w := send(p, "POST", "/v1.44/images/create?fromImage="+url.QueryEscape(pinned), nil); w.Code != http.StatusOK {
+	if w := send(p, "POST", "/v1.45/images/create?fromImage="+url.QueryEscape(pinned), nil); w.Code != http.StatusOK {
 		t.Errorf("pinned pull: status %d: %s", w.Code, w.Body)
 	}
 }
@@ -300,7 +316,7 @@ func TestDeniedPaths(t *testing.T) {
 func TestListAndEventsFiltered(t *testing.T) {
 	p, fake := newTestProxy(t)
 	f := url.QueryEscape(`{"label":{"alterme.role=system":true}}`)
-	for _, target := range []string{"/v1.44/containers/json?all=1&filters=" + f, "/v1.44/events?filters=" + f, "/v1.44/containers/json"} {
+	for _, target := range []string{"/v1.45/containers/json?all=1&filters=" + f, "/v1.45/events?filters=" + f, "/v1.45/containers/json"} {
 		if w := send(p, http.MethodGet, target, nil); w.Code != http.StatusOK {
 			t.Fatalf("%s: status %d: %s", target, w.Code, w.Body)
 		}
@@ -318,5 +334,19 @@ func TestListAndEventsFiltered(t *testing.T) {
 	}
 	if len(fake.seen) != 3 {
 		t.Fatalf("reached Docker %d times, want 3", len(fake.seen))
+	}
+}
+
+func TestVolumeSubpath(t *testing.T) {
+	p, _ := newTestProxy(t)
+	for sub, want := range map[string]int{"demo": 200, "..": 403, "../alterme-core": 403, "/demo": 403, "a/b": 403} {
+		req := goodCreate()
+		req.HostConfig.Mounts = append(req.HostConfig.Mounts, mount.Mount{
+			Type: mount.TypeVolume, Source: "alterme-instances", Target: "/run/alterme", ReadOnly: true,
+			VolumeOptions: &mount.VolumeOptions{Subpath: sub},
+		})
+		if w := send(p, http.MethodPost, "/v1.45/containers/create?name=alterme-nats", req); w.Code != want {
+			t.Errorf("subpath %q: status %d, want %d: %s", sub, w.Code, want, w.Body)
+		}
 	}
 }

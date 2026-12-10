@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -16,6 +17,9 @@ import (
 	"time"
 
 	"github.com/poznik/alterme/core/internal/auth"
+	"github.com/poznik/alterme/core/internal/catalog"
+	"github.com/poznik/alterme/core/internal/instances"
+	"github.com/poznik/alterme/core/internal/manifest"
 	"github.com/poznik/alterme/core/internal/store"
 	"github.com/poznik/alterme/core/internal/system"
 )
@@ -404,5 +408,203 @@ func TestComponents(t *testing.T) {
 	bare.register(bc)
 	if r := bare.do(bc, "GET", "/api/components", nil); r.status != http.StatusOK || r.raw != "{\"components\":[]}\n" {
 		t.Fatalf("bare components = %d %q", r.status, r.raw)
+	}
+}
+
+type fakeCatalogSvc struct {
+	mod        *manifest.Manifest
+	refreshErr error
+}
+
+func (f *fakeCatalogSvc) Snapshot() catalog.Snapshot {
+	return catalog.Snapshot{
+		Source: "file:///index.json",
+		Modules: []catalog.ModuleSummary{{
+			ID: f.mod.ID, Name: f.mod.Name, Summary: f.mod.Summary, Kind: f.mod.Kind, Versions: []string{f.mod.Version},
+		}},
+	}
+}
+
+func (f *fakeCatalogSvc) Refresh(context.Context) error { return f.refreshErr }
+
+func (f *fakeCatalogSvc) Find(id, version string) (*manifest.Manifest, bool) {
+	if id == f.mod.ID && version == f.mod.Version {
+		return f.mod, true
+	}
+	return nil, false
+}
+
+type fakeInstancesSvc struct {
+	installed  bool
+	restarted  bool
+	lastSecret map[string]string
+	lastTail   int
+}
+
+func (f *fakeInstancesSvc) DefaultName(context.Context, string) (string, error) {
+	return "demo-2", nil
+}
+
+func (f *fakeInstancesSvc) Install(_ context.Context, req instances.InstallRequest) (instances.Summary, error) {
+	if req.Name == "bad-cfg" {
+		return instances.Summary{}, &instances.ConfigError{Fields: []manifest.FieldError{{Path: "/port", Message: "minimum 1"}}}
+	}
+	if req.Name == "taken" {
+		return instances.Summary{}, instances.ErrNameTaken
+	}
+	f.installed = true
+	return instances.Summary{Name: req.Name, Module: req.Module, Version: req.Version, Phase: "installing", Desired: "running", State: "starting", Status: "installing"}, nil
+}
+
+func (f *fakeInstancesSvc) List(context.Context) ([]instances.Summary, error) {
+	if !f.installed {
+		return []instances.Summary{}, nil
+	}
+	return []instances.Summary{{Name: "demo", Module: "demo", Version: "1.0.0", Phase: "ready", Desired: "running", State: "running", Status: "ok"}}, nil
+}
+
+func (f *fakeInstancesSvc) Get(_ context.Context, name string) (instances.Detail, error) {
+	if name != "demo" || !f.installed {
+		return instances.Detail{}, instances.ErrInstanceNotFound
+	}
+	return instances.Detail{
+		Summary: instances.Summary{Name: "demo", Module: "demo", Version: "1.0.0", Phase: "ready", Desired: "running", State: "running", Status: "ok"},
+		Checks:  []instances.Check{{Name: "db", Status: "ok"}},
+		Config:  map[string]any{"greeting": "hi"},
+		Secrets: []instances.SecretState{{Key: "token", Title: "Токен", Set: true}},
+		Rights:  []manifest.Line{{Kind: "data", Text: "Данные пользователя не читает"}},
+	}, nil
+}
+
+func (f *fakeInstancesSvc) UpdateConfig(_ context.Context, name string, _ map[string]any) (bool, error) {
+	if name != "demo" {
+		return false, instances.ErrInstanceNotFound
+	}
+	return f.restarted, nil
+}
+
+func (f *fakeInstancesSvc) UpdateSecrets(_ context.Context, name string, sec map[string]string) error {
+	if name != "demo" {
+		return instances.ErrInstanceNotFound
+	}
+	f.lastSecret = sec
+	return nil
+}
+
+func (f *fakeInstancesSvc) StartInstance(context.Context, string) error { return nil }
+func (f *fakeInstancesSvc) StopInstance(context.Context, string) error  { return nil }
+
+func (f *fakeInstancesSvc) Remove(_ context.Context, name, confirm string) error {
+	if confirm != name {
+		return instances.ErrBadConfirm
+	}
+	f.installed = false
+	return nil
+}
+
+func (f *fakeInstancesSvc) Logs(_ context.Context, name string, tail int) (string, error) {
+	if name != "demo" {
+		return "", instances.ErrInstanceNotFound
+	}
+	f.lastTail = tail
+	return "line1\nline2\n", nil
+}
+
+func TestCatalogAndInstancesAPI(t *testing.T) {
+	mod, err := manifest.ParseYAML([]byte(`manifest: 1
+id: demo
+version: 1.0.0
+name: Demo
+summary: Test
+kind: other
+license: Apache-2.0
+image: ghcr.io/example/demo
+instances: many
+data: {access: none}
+secrets:
+  - {key: token, title: Токен}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := &fakeCatalogSvc{mod: mod}
+	inst := &fakeInstancesSvc{}
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "core.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	cheap := auth.Params{Memory: 1024, Time: 1, Threads: 1}
+	svc := auth.NewService(st, auth.Config{PasswordParams: cheap, SnapshotParams: cheap})
+	srv := httptest.NewTLSServer(New(Config{
+		Version: "1.0", StartedAt: time.Now(), Auth: svc, Limiter: auth.NewLimiter(time.Now), Catalog: cat, Instances: inst,
+	}))
+	t.Cleanup(srv.Close)
+	e := &env{srv: srv, auth: svc, t: t}
+
+	if r := e.do(e.client(), "GET", "/api/catalog", nil); r.status != http.StatusUnauthorized {
+		t.Fatalf("unauth catalog = %d", r.status)
+	}
+
+	c := e.client()
+	e.register(c)
+
+	if r := e.do(c, "GET", "/api/catalog", nil); r.status != http.StatusOK || len(r.body["modules"].([]any)) != 1 {
+		t.Fatalf("catalog = %d %s", r.status, r.raw)
+	}
+	cat.refreshErr = errors.New("network down")
+	if r := e.do(c, "POST", "/api/catalog/refresh", nil); r.status != http.StatusBadGateway {
+		t.Fatalf("refresh error = %d", r.status)
+	}
+	cat.refreshErr = nil
+	if r := e.do(c, "POST", "/api/catalog/refresh", nil); r.status != http.StatusOK {
+		t.Fatalf("refresh = %d", r.status)
+	}
+	r := e.do(c, "GET", "/api/catalog/demo/1.0.0", nil)
+	if r.status != http.StatusOK || r.body["default_name"] != "demo-2" || r.body["rights_sha256"] == "" {
+		t.Fatalf("catalog version = %d %s", r.status, r.raw)
+	}
+	if r := e.do(c, "GET", "/api/catalog/demo/9.9.9", nil); r.status != http.StatusNotFound {
+		t.Fatalf("missing version = %d", r.status)
+	}
+
+	// ConfigError carries field paths.
+	r = e.do(c, "POST", "/api/instances", map[string]any{"module": "demo", "version": "1.0.0", "name": "bad-cfg"})
+	if r.status != http.StatusBadRequest || r.body["error"] != "invalid_config" || len(r.body["fields"].([]any)) != 1 {
+		t.Fatalf("invalid config = %d %s", r.status, r.raw)
+	}
+	if r := e.do(c, "POST", "/api/instances", map[string]any{"module": "demo", "version": "1.0.0", "name": "taken"}); r.status != http.StatusConflict {
+		t.Fatalf("conflict = %d", r.status)
+	}
+	if r := e.do(c, "POST", "/api/instances", map[string]any{"module": "demo", "version": "1.0.0", "name": "demo"}); r.status != http.StatusAccepted {
+		t.Fatalf("install = %d %s", r.status, r.raw)
+	}
+
+	if r := e.do(c, "GET", "/api/instances/demo", nil); r.status != http.StatusOK || r.body["status"] != "ok" {
+		t.Fatalf("get = %d %s", r.status, r.raw)
+	}
+	if r := e.do(c, "PUT", "/api/instances/demo/config", map[string]any{"config": map[string]any{"a": 1}}); r.status != http.StatusOK {
+		t.Fatalf("config = %d %s", r.status, r.raw)
+	}
+	if r := e.do(c, "PUT", "/api/instances/demo/secrets", map[string]string{"token": "v1"}); r.status != http.StatusNoContent || inst.lastSecret["token"] != "v1" {
+		t.Fatalf("secrets = %d %s", r.status, r.raw)
+	}
+	if r := e.do(c, "POST", "/api/instances/demo/stop", nil); r.status != http.StatusNoContent {
+		t.Fatalf("stop = %d", r.status)
+	}
+	if r := e.do(c, "POST", "/api/instances/demo/start", nil); r.status != http.StatusNoContent {
+		t.Fatalf("start = %d", r.status)
+	}
+	if r := e.do(c, "GET", "/api/instances/demo/logs?tail=50", nil); r.status != http.StatusOK || inst.lastTail != 50 {
+		t.Fatalf("logs = %d %s", r.status, r.raw)
+	}
+	if r := e.do(c, "GET", "/api/instances/demo/logs?tail=99999", nil); r.status != http.StatusBadRequest {
+		t.Fatalf("bad tail = %d", r.status)
+	}
+	if r := e.do(c, "DELETE", "/api/instances/demo", map[string]string{"confirm": "wrong"}); r.status != http.StatusBadRequest {
+		t.Fatalf("bad confirm = %d", r.status)
+	}
+	if r := e.do(c, "DELETE", "/api/instances/demo", map[string]string{"confirm": "demo"}); r.status != http.StatusNoContent {
+		t.Fatalf("delete = %d", r.status)
 	}
 }

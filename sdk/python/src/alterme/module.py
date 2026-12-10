@@ -268,7 +268,7 @@ class Module:
             if isinstance(log_handler.formatter, json_log.JsonFormatter):
                 log_handler.formatter.instance = inst.name
         self._manifest = manifest or Manifest.load()
-        self._manifest.check({interface for interface, _ in self._rpc}, set(self._events))
+        self._manifest.check(set(self._rpc), set(self._events))
         self.config = inst.read_config()
         self._stopping.clear()
         self._nc = await nats.connect(
@@ -385,6 +385,10 @@ class Module:
             try:
                 if env.type != expected_type:
                     raise BadRequest(f"type {env.type} on the address of {expected_type}")
+                if not msg.reply.startswith(f"_INBOX.{env.instance}."):
+                    # The bus lets an instance read only its own _INBOX: a forged
+                    # ce-source would send the answer to someone who cannot read it.
+                    raise BadRequest("ce-source does not match the reply address")
                 body = envelope.decode_body(msg.data)
                 validator = schemas.find(self._schema_roots, name, version, f"{rpc.method}.request")
                 if validator is not None:
@@ -555,6 +559,8 @@ class Module:
             env = envelope.parse(msg.headers)
             if env.type != handler.type:
                 raise EnvelopeError(f"type {env.type} in the stream of {handler.type}")
+            if msg.subject.rsplit(".", 1)[-1] != env.instance:
+                raise EnvelopeError("ce-source does not match the address")
             body = envelope.decode_body(msg.data)
             area, event, version = schemas.split_versioned(handler.type)
             validator = schemas.find(self._schema_roots, area, version, event)

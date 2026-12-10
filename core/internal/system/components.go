@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/poznik/alterme/core/internal/docker"
+	"github.com/poznik/alterme/core/internal/manifest"
 	"github.com/poznik/alterme/core/internal/natsconf"
 	"github.com/poznik/alterme/core/internal/store"
 )
@@ -41,10 +42,51 @@ type NATS struct {
 	st      Store
 	confDir string // the directory the core writes nats.conf to
 
+	apply sync.Mutex // one write of nats.conf at a time
+
 	mu        sync.Mutex
 	users     []store.NATSUser
 	core, sys *nats.Conn
 	dirty     bool // the file changed while NATS ran and is not reloaded yet
+	perms     func() map[string]manifest.Permissions
+}
+
+// SetPermissions gives the source of module rights: user name to rights.
+func (n *NATS) SetPermissions(fn func() map[string]manifest.Permissions) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.perms = fn
+}
+
+// Apply writes nats.conf now and reloads the server; unlike a pass of the
+// supervisor it fails when the new rights could not be applied.
+func (n *NATS) Apply(ctx context.Context) error {
+	_, sys, err := n.conns()
+	if err != nil {
+		return err
+	}
+	if !sys.IsConnected() {
+		return errors.New("шина недоступна")
+	}
+	n.mu.Lock()
+	n.dirty = true // reload even if the file is the same: an earlier reload may have failed
+	n.mu.Unlock()
+	if err := n.Prepare(ctx, true); err != nil {
+		return err
+	}
+	n.mu.Lock()
+	dirty := n.dirty
+	n.mu.Unlock()
+	if dirty {
+		return errors.New("настройки шины не перечитаны")
+	}
+	return nil
+}
+
+// Core is the connection of the core to the bus, as user core.
+func (n *NATS) Core() (*nats.Conn, error) {
+	core, _, err := n.conns()
+	return core, err
 }
 
 // NewNATS returns the bus component. confDir is shared with NATS through the
@@ -91,11 +133,20 @@ func (n *NATS) Spec() container.CreateRequest {
 // Prepare writes nats.conf from the database and reloads a running server
 // whose file changed.
 func (n *NATS) Prepare(ctx context.Context, running bool) error {
+	n.apply.Lock()
+	defer n.apply.Unlock()
 	users, err := natsconf.EnsureUsers(ctx, n.st, n.sup.cfg.Now())
 	if err != nil {
 		return err
 	}
-	changed, err := natsconf.Write(n.confDir, natsconf.Render(users, natsconf.DefaultSettings))
+	n.mu.Lock()
+	permsFn := n.perms
+	n.mu.Unlock()
+	var perms map[string]manifest.Permissions
+	if permsFn != nil {
+		perms = permsFn()
+	}
+	changed, err := natsconf.Write(n.confDir, natsconf.Render(users, natsconf.DefaultSettings, perms))
 	if err != nil {
 		return err
 	}
@@ -129,39 +180,46 @@ func (n *NATS) BeforeCreate(ctx context.Context) error {
 	n.dirty = false // a new server reads the current file at start
 	n.mu.Unlock()
 
-	name := n.sup.ContainerName("nats-init")
-	if err := n.docker.ContainerRemove(ctx, name, true); err != nil && !errors.Is(err, docker.ErrNotFound) {
+	return n.sup.Chown(ctx, n.dataVolume(), nonroot)
+}
+
+// Chown makes a fresh volume belong to owner ("uid:gid"): a new volume
+// belongs to root. A one-shot container of the pinned Postgres image, without
+// network, changes the owner of the volume root.
+func (s *Supervisor) Chown(ctx context.Context, vol, owner string) error {
+	name := vol + "-init"
+	if err := s.cfg.Docker.ContainerRemove(ctx, name, true); err != nil && !errors.Is(err, docker.ErrNotFound) {
 		return err
 	}
-	if err := n.sup.EnsureImage(ctx, PostgresImage.Ref()); err != nil {
+	if err := s.EnsureImage(ctx, PostgresImage.Ref()); err != nil {
 		return err
 	}
-	_, err := n.docker.ContainerCreate(ctx, name, container.CreateRequest{
+	_, err := s.cfg.Docker.ContainerCreate(ctx, name, container.CreateRequest{
 		Config: &container.Config{
 			Image:      PostgresImage.Ref(),
 			User:       "0:0",
-			Entrypoint: []string{"chown", nonroot, "/data"},
-			Labels:     n.sup.Labels("system", "nats-init"),
+			Entrypoint: []string{"chown", owner, "/data"},
+			Labels:     s.Labels("system", "volume-init"),
 		},
 		HostConfig: &container.HostConfig{
 			NetworkMode: "none",
 			SecurityOpt: []string{"no-new-privileges"},
-			Mounts:      []mount.Mount{{Type: mount.TypeVolume, Source: n.dataVolume(), Target: "/data"}},
+			Mounts:      []mount.Mount{{Type: mount.TypeVolume, Source: vol, Target: "/data"}},
 		},
 	})
 	if err != nil {
-		return fmt.Errorf("nats-init: %w", err)
+		return fmt.Errorf("%s: %w", name, err)
 	}
-	defer func() { _ = n.docker.ContainerRemove(context.WithoutCancel(ctx), name, true) }()
-	if err := n.docker.ContainerStart(ctx, name); err != nil {
-		return fmt.Errorf("nats-init: %w", err)
+	defer func() { _ = s.cfg.Docker.ContainerRemove(context.WithoutCancel(ctx), name, true) }()
+	if err := s.cfg.Docker.ContainerStart(ctx, name); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
 	}
-	code, err := n.docker.ContainerWait(ctx, name)
+	code, err := s.cfg.Docker.ContainerWait(ctx, name)
 	if err != nil {
-		return fmt.Errorf("nats-init: %w", err)
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	if code != 0 {
-		return fmt.Errorf("nats-init: exit code %d", code)
+		return fmt.Errorf("%s: exit code %d", name, code)
 	}
 	return nil
 }
@@ -299,22 +357,34 @@ func (p *Postgres) Prepare(ctx context.Context, _ bool) error {
 
 func (p *Postgres) BeforeCreate(context.Context) error { return nil }
 
-// Check runs SELECT 1 as the superuser.
-func (p *Postgres) Check(ctx context.Context) error {
+// Host is the address of Postgres inside the installation network.
+func (p *Postgres) Host() string { return p.sup.ContainerName("postgres") }
+
+// Connect opens a connection to a database as the superuser.
+func (p *Postgres) Connect(ctx context.Context, database string) (*pgx.Conn, error) {
 	pw, err := p.password(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	u := url.URL{
 		Scheme:   "postgres",
 		User:     url.UserPassword("postgres", pw),
-		Host:     p.sup.ContainerName("postgres") + ":5432",
-		Path:     "/postgres",
+		Host:     p.Host() + ":5432",
+		Path:     "/" + database,
 		RawQuery: "sslmode=disable&connect_timeout=5",
 	}
 	conn, err := pgx.Connect(ctx, u.String())
 	if err != nil {
-		return fmt.Errorf("подключение к Postgres: %w", err)
+		return nil, fmt.Errorf("подключение к Postgres: %w", err)
+	}
+	return conn, nil
+}
+
+// Check runs SELECT 1 as the superuser.
+func (p *Postgres) Check(ctx context.Context) error {
+	conn, err := p.Connect(ctx, "postgres")
+	if err != nil {
+		return err
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	var one int

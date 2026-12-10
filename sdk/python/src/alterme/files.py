@@ -6,14 +6,18 @@ copy: a redelivered event must still find its file.
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import hashlib
+import io
+import json
 import os
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
-from nats.js.api import ObjectMeta
 from nats.js.errors import DigestMismatchError, NotFoundError
 
 from . import ulid
@@ -25,6 +29,7 @@ if TYPE_CHECKING:
 BUCKET = re.compile(r"^in-[a-z0-9]+(-[a-z0-9]+)*$")
 CONTENT_TYPE = re.compile(r"^[a-z]+/[a-z0-9.+-]+$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
+CHUNK = 128 * 1024  # the chunk size of the object store
 
 
 @dataclass(frozen=True)
@@ -93,16 +98,47 @@ class Files:
         if not CONTENT_TYPE.match(content_type):
             raise ValueError(f"bad content type {content_type!r}")
         key = ulid.new()
-        store = await self._module.js.object_store(bucket)
-        meta = ObjectMeta(name=key, headers={"Content-Type": content_type})
         if isinstance(data, bytes):
-            info = await store.put(key, data, meta=meta)
-        elif isinstance(data, (str, os.PathLike)):
+            return await self._put(bucket, key, io.BytesIO(data), content_type)
+        if isinstance(data, (str, os.PathLike)):
             with open(data, "rb") as stream:
-                info = await store.put(key, stream, meta=meta)
-        else:
-            info = await store.put(key, data, meta=meta)  # type: ignore[arg-type]
-        return FileRef(bucket, key, int(info.size or 0), _hex_digest(info.digest), content_type)
+                return await self._put(bucket, key, stream, content_type)
+        return await self._put(bucket, key, data, content_type)
+
+    async def _put(self, bucket: str, key: str, data: BinaryIO, content_type: str) -> FileRef:
+        """Chunks and then the meta record, as the object store lays them out.
+
+        Not ``ObjectStore.put``: it first reads the meta of the name, and a sender may
+        only write into someone else's bucket, never read it. The key is a new ULID,
+        so there is nothing to replace.
+        """
+        js = self._module.js
+        nuid = self._module.nc.new_inbox().rsplit(".", 1)[-1]
+        chunks = f"$O.{bucket}.C.{nuid}"
+        digest = hashlib.sha256()
+        size = count = 0
+        loop = asyncio.get_running_loop()
+        while True:
+            chunk = await loop.run_in_executor(None, data.read, CHUNK)
+            if not chunk:
+                break
+            digest.update(chunk)
+            await js.publish(chunks, chunk)
+            size += len(chunk)
+            count += 1
+        info = {
+            "name": key,
+            "headers": {"Content-Type": [content_type]},
+            "bucket": bucket,
+            "nuid": nuid,
+            "size": size,
+            "chunks": count,
+            "mtime": datetime.now(UTC).isoformat(),
+            "digest": "SHA-256=" + base64.urlsafe_b64encode(digest.digest()).decode(),
+        }
+        meta = f"$O.{bucket}.M.{base64.urlsafe_b64encode(key.encode()).decode()}"
+        await js.publish(meta, json.dumps(info).encode(), headers={"Nats-Rollup": "sub"})
+        return FileRef(bucket, key, size, digest.hexdigest(), content_type)
 
     def _own(self, ref: FileRef) -> None:
         own = f"in-{self._module.instance.name}"

@@ -143,7 +143,9 @@ legend {
   font-weight: 600;
 }
 
-input {
+input,
+select,
+textarea {
   font: inherit;
   color: inherit;
   background: var(--bg);
@@ -152,8 +154,16 @@ input {
   padding: 8px 10px;
 }
 
+textarea.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+}
+
 input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
 button:focus-visible,
+.btn:focus-visible,
 a:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -166,7 +176,9 @@ fieldset {
   margin: 0 0 12px;
 }
 
-button {
+button,
+.btn {
+  display: inline-block;
   font: inherit;
   color: var(--ink);
   background: var(--card);
@@ -174,18 +186,27 @@ button {
   border-radius: 6px;
   padding: 8px 14px;
   cursor: pointer;
+  text-decoration: none;
 }
 
-button.primary {
+button.primary,
+.btn.primary {
   color: #fff;
   background: var(--accent);
   border-color: var(--accent);
 }
 
 @media (prefers-color-scheme: dark) {
-  button.primary {
+  button.primary,
+  .btn.primary {
     color: #10131c;
   }
+}
+
+button.danger {
+  color: #fff;
+  background: var(--bad);
+  border-color: var(--bad);
 }
 
 button:disabled {
@@ -394,4 +415,83 @@ button.link {
     grid-template-columns: 1fr;
     gap: 0;
   }
+}
+
+/* Catalog and Modules */
+
+.page-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.page-head h1 {
+  margin: 0;
+}
+
+.cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 0 16px;
+}
+
+.module-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.module-card .row-actions {
+  margin-top: auto;
+}
+
+.row-between {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.rights-list,
+.checks-list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.rights-list li,
+.checks-list li {
+  margin-bottom: 6px;
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 400;
+}
+
+.field-err {
+  font-size: 13px;
+  color: var(--bad);
+}
+
+pre.logs {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  max-height: 360px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
 }

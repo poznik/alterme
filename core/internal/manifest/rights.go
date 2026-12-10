@@ -1,0 +1,313 @@
+package manifest
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// Instance is an installed module: its name and manifest.
+type Instance struct {
+	Name     string
+	Manifest *Manifest
+}
+
+// Permissions of a bus user. A subscribe entry "subject group" allows only a
+// queue subscription in that group.
+type Permissions struct {
+	Publish        []string
+	Subscribe      []string
+	AllowResponses bool
+}
+
+var instanceRe = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
+
+// Reserved instance names: the core's own inbox and the system area.
+var reserved = map[string]bool{"core": true, "sys": true}
+
+// MaxInstanceName is the longest instance name.
+const MaxInstanceName = 24
+
+// ValidInstanceName reports whether name may name an instance.
+func ValidInstanceName(name string) error {
+	switch {
+	case !instanceRe.MatchString(name):
+		return fmt.Errorf("имя — латиница в нижнем регистре, цифры и одиночные дефисы, начинается с буквы")
+	case len(name) > MaxInstanceName:
+		return fmt.Errorf("имя длиннее %d знаков", MaxInstanceName)
+	case reserved[name]:
+		return fmt.Errorf("имя %q занято", name)
+	}
+	return nil
+}
+
+// splitInterface turns "raw.v1" into "raw" and "v1".
+func splitInterface(iface string) (string, string) {
+	i := strings.LastIndex(iface, ".")
+	return iface[:i], iface[i+1:]
+}
+
+func rpcSubject(iface, method string) string {
+	name, ver := splitInterface(iface)
+	return "rpc." + name + "." + ver + "." + method
+}
+
+// EventSubject is the address an instance publishes an event type on.
+func EventSubject(eventType, instance string) string { return "evt." + eventType + "." + instance }
+
+// StreamName is the stream of an event type: raw.record.v1 → RAW_RECORD_V1.
+func StreamName(eventType string) string {
+	return strings.ToUpper(strings.NewReplacer(".", "_", "-", "_").Replace(eventType))
+}
+
+// StreamSubjects are the addresses of the stream of an event type.
+func StreamSubjects(eventType string) []string { return []string{"evt." + eventType + ".*"} }
+
+// ConsumerName is the durable consumer of an instance for an event type.
+func ConsumerName(instance, eventType string) string {
+	return instance + "--" + strings.ReplaceAll(eventType, ".", "-")
+}
+
+// Bucket is the inbox bucket of an instance.
+func Bucket(instance string) string { return "in-" + instance }
+
+// DeadLetterStream holds dead letters of every instance.
+const DeadLetterStream = "DEAD_LETTER"
+
+// providesMethod reports whether m answers method of iface.
+func (m *Manifest) providesMethod(iface, method string) bool {
+	for _, r := range m.Provides.RPC {
+		if r.Interface == iface {
+			for _, x := range r.Methods {
+				if x == method {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// providedMethods lists the methods of iface m answers.
+func (m *Manifest) providedMethods(iface string) []string {
+	for _, r := range m.Provides.RPC {
+		if r.Interface == iface {
+			return r.Methods
+		}
+	}
+	return nil
+}
+
+func (m *Manifest) usesEvent(t string) bool { return contains(m.Uses.Events, t) }
+
+func (m *Manifest) providesInterface(iface string) bool { return m.providedMethods(iface) != nil }
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// calledMethods are the methods self calls of iface: the listed ones, or every
+// method the installed providers answer.
+func calledMethods(r RPC, all []Instance) []string {
+	if len(r.Methods) > 0 {
+		return r.Methods
+	}
+	set := map[string]bool{}
+	for _, inst := range all {
+		for _, m := range inst.Manifest.providedMethods(r.Interface) {
+			set[m] = true
+		}
+	}
+	return sortedKeys(set)
+}
+
+// Rights are the bus permissions of self among all installed instances (self
+// included). Every entry is an exact address: no wildcard reaches someone
+// else's address. See docs/core-instances.md, "Учётка модуля".
+func Rights(self Instance, all []Instance) Permissions {
+	s, m := self.Name, self.Manifest
+	pub := map[string]bool{
+		"sys." + s + ".>":                     true,
+		EventSubject("sys.dead-letter.v1", s): true,
+		"$JS.API.STREAM.NAMES":                true,
+	}
+	sub := map[string]bool{
+		"_INBOX." + s + ".>": true,
+		"sys." + s + ".>":    true,
+	}
+	for _, r := range m.Provides.RPC {
+		name, ver := splitInterface(r.Interface)
+		for _, method := range r.Methods {
+			base := rpcSubject(r.Interface, method)
+			sub[base+" "+name+"."+ver] = true
+			sub[base+"."+s] = true
+		}
+	}
+	for _, r := range m.Uses.RPC {
+		for _, method := range calledMethods(r, all) {
+			base := rpcSubject(r.Interface, method)
+			pub[base] = true
+			for _, p := range all {
+				if p.Manifest.providesMethod(r.Interface, method) {
+					pub[base+"."+p.Name] = true
+				}
+			}
+		}
+	}
+	for _, t := range m.Provides.Events {
+		pub[EventSubject(t, s)] = true
+	}
+	for _, t := range m.Uses.Events {
+		st, c := StreamName(t), ConsumerName(s, t)
+		pub["$JS.API.CONSUMER.MSG.NEXT."+st+"."+c] = true
+		pub["$JS.API.CONSUMER.INFO."+st+"."+c] = true
+		pub["$JS.ACK."+st+"."+c+".>"] = true
+	}
+	own := "OBJ_" + Bucket(s)
+	for _, x := range []string{
+		"$JS.API.STREAM.INFO." + own,
+		"$JS.API.STREAM.MSG.GET." + own,
+		"$JS.API.DIRECT.GET." + own,
+		"$JS.API.DIRECT.GET." + own + ".>",
+		"$JS.API.CONSUMER.CREATE." + own,
+		"$JS.API.CONSUMER.CREATE." + own + ".>",
+		"$JS.API.CONSUMER.DELETE." + own + ".>",
+		"$JS.FC." + own + ".>",
+	} {
+		pub[x] = true
+	}
+	for _, r := range Links(self, all) {
+		pub["$O."+Bucket(r)+".>"] = true
+		pub["$JS.API.STREAM.INFO.OBJ_"+Bucket(r)] = true
+	}
+	return Permissions{Publish: sortedKeys(pub), Subscribe: sortedKeys(sub), AllowResponses: true}
+}
+
+// Links are the instances self may put files to: a caller and the provider of
+// an interface to each other, a publisher to those subscribed to its event.
+func Links(self Instance, all []Instance) []string {
+	out := map[string]bool{}
+	for _, o := range all {
+		if o.Name == self.Name {
+			continue
+		}
+		for _, r := range self.Manifest.Uses.RPC {
+			if o.Manifest.providesInterface(r.Interface) {
+				out[o.Name] = true
+			}
+		}
+		for _, r := range o.Manifest.Uses.RPC {
+			if self.Manifest.providesInterface(r.Interface) {
+				out[o.Name] = true
+			}
+		}
+		for _, t := range self.Manifest.Provides.Events {
+			if o.Manifest.usesEvent(t) {
+				out[o.Name] = true
+			}
+		}
+	}
+	return sortedKeys(out)
+}
+
+// EventTypes are the event types an instance publishes or listens to.
+func (m *Manifest) EventTypes() []string {
+	set := map[string]bool{}
+	for _, t := range m.Provides.Events {
+		set[t] = true
+	}
+	for _, t := range m.Uses.Events {
+		set[t] = true
+	}
+	return sortedKeys(set)
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Line is one right on the consent screen.
+type Line struct {
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+// Consent is the list of rights in human words, built from the same manifest
+// fields the bus user is: what the operator agrees to is what they get.
+func Consent(m *Manifest) []Line {
+	var out []Line
+	add := func(kind, format string, args ...any) { out = append(out, Line{kind, fmt.Sprintf(format, args...)}) }
+	for _, r := range m.Provides.RPC {
+		add("provides.rpc", "Отвечает на запросы %s: %s", r.Interface, strings.Join(r.Methods, ", "))
+	}
+	for _, t := range m.Provides.Events {
+		add("provides.events", "Публикует события %s", t)
+	}
+	for _, r := range m.Uses.RPC {
+		methods := "все методы"
+		if len(r.Methods) > 0 {
+			methods = strings.Join(r.Methods, ", ")
+		}
+		add("uses.rpc", "Зовёт %s: %s", r.Interface, methods)
+	}
+	for _, t := range m.Uses.Events {
+		add("uses.events", "Получает события %s", t)
+	}
+	for _, a := range m.Uses.AI {
+		add("uses.ai", "Просит ИИ (%s): операция %s", a.Kind, a.Op)
+	}
+	for _, t := range m.Provides.Tools {
+		add("provides.tools", "Даёт модели инструмент %s (%s)", t.Name, t.Kind)
+	}
+	switch m.Data.Access {
+	case "pass":
+		add("data", "Читает данные от имени человека — по пропуску вахтёра")
+	case "service":
+		add("data", "Читает данные без человека — служебным пропуском на сферы, которые выберет оператор")
+	default:
+		add("data", "Данные пользователя не читает")
+	}
+	if len(m.Network.Internet) > 0 {
+		add("network", "Выходит в интернет; заявлено: %s. Адреса пока не ограничиваются", strings.Join(m.Network.Internet, ", "))
+	} else {
+		add("network", "В интернет не выходит")
+	}
+	if m.Storage.Database {
+		add("storage", "Своя база данных")
+	}
+	if m.Storage.Volume {
+		add("storage", "Свой том для файлов")
+	}
+	if len(m.Secrets) > 0 {
+		titles := make([]string, len(m.Secrets))
+		for i, s := range m.Secrets {
+			titles[i] = s.Title
+		}
+		add("secrets", "Просит секреты: %s", strings.Join(titles, ", "))
+	}
+	if m.UI != nil {
+		add("ui", "Своя страница в ядре")
+	}
+	return out
+}
+
+// RightsHash is the fingerprint of the consent lines.
+func RightsHash(lines []Line) string {
+	b, _ := json.Marshal(lines)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}

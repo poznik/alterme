@@ -30,16 +30,19 @@ type fakeDocker struct {
 	down       bool
 	containers map[string]*fakeContainer
 	networks   map[string]network.Inspect
+	connected  map[string][]string
 	volumes    map[string]bool
 	images     map[string]bool
 	pulls      int
 	creates    int
+	restarts   int
 }
 
 func newFakeDocker() *fakeDocker {
 	return &fakeDocker{
 		containers: map[string]*fakeContainer{},
 		networks:   map[string]network.Inspect{},
+		connected:  map[string][]string{},
 		volumes:    map[string]bool{},
 		images:     map[string]bool{},
 	}
@@ -89,7 +92,12 @@ func (f *fakeDocker) NetworkCreate(_ context.Context, req network.CreateRequest)
 	return nil
 }
 
-func (f *fakeDocker) NetworkConnect(context.Context, string, string) error { return nil }
+func (f *fakeDocker) NetworkConnect(_ context.Context, name, cname string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.connected[cname] = append(f.connected[cname], name)
+	return nil
+}
 
 func (f *fakeDocker) VolumeCreate(_ context.Context, req volume.CreateRequest) error {
 	f.mu.Lock()
@@ -144,6 +152,29 @@ func (f *fakeDocker) ContainerStart(_ context.Context, name string) error {
 }
 
 func (f *fakeDocker) ContainerWait(context.Context, string) (int64, error) { return 0, nil }
+
+func (f *fakeDocker) ContainerStop(_ context.Context, name string, _ time.Duration) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.containers[name]
+	if !ok {
+		return notFound()
+	}
+	c.status = container.StateExited
+	return nil
+}
+
+func (f *fakeDocker) ContainerRestart(_ context.Context, name string, _ time.Duration) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.containers[name]
+	if !ok {
+		return notFound()
+	}
+	c.status = container.StateRunning
+	f.restarts++
+	return nil
+}
 
 func (f *fakeDocker) ContainerRemove(_ context.Context, name string, _ bool) error {
 	f.mu.Lock()
@@ -457,5 +488,99 @@ func TestDockerRestartIsRecorded(t *testing.T) {
 		Actor: events.Actor{Attributes: map[string]string{dockerproxy.LabelComponent: "other"}}})
 	if got := kinds(t, st); !equal(got, []string{"nats:created", "nats:started"}) {
 		t.Fatalf("journal: %v", got)
+	}
+}
+
+// fakeModule is a module component that can be meant stopped.
+type fakeModule struct {
+	fakeComponent
+	run  bool
+	nets []string
+}
+
+func (m *fakeModule) Name() string      { return "mod-demo" }
+func (m *fakeModule) Volumes() []string { return nil }
+func (m *fakeModule) WantRunning() bool { return m.run }
+func (m *fakeModule) Role() string      { return "module" }
+func (m *fakeModule) ExtraLabels() map[string]string {
+	return map[string]string{"alterme.instance": "demo"}
+}
+func (m *fakeModule) Grace() time.Duration    { return 2 * time.Minute }
+func (m *fakeModule) ExtraNetworks() []string { return m.nets }
+
+func TestModuleStartsStopsAndHidesFromComponents(t *testing.T) {
+	s, d, _, clk, _ := setup(t)
+	ctx := context.Background()
+	m := &fakeModule{fakeComponent: fakeComponent{spec: "v1"}, run: false}
+	s.Add(m)
+	if err := s.ReconcileComponent(ctx, "mod-demo"); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.status("alterme-mod-demo"); got != "" {
+		t.Fatalf("stopped module created: %q", got)
+	}
+	if st, _ := s.Status("mod-demo"); st.State != StateStopped {
+		t.Fatalf("state %+v", st)
+	}
+	m.run = true
+	if err := s.ReconcileComponent(ctx, "mod-demo"); err != nil {
+		t.Fatal(err)
+	}
+	if d.status("alterme-mod-demo") != container.StateRunning {
+		t.Fatal("module not started")
+	}
+	d.mu.Lock()
+	labels := d.containers["alterme-mod-demo"].labels
+	d.mu.Unlock()
+	if labels["alterme.role"] != "module" || labels["alterme.instance"] != "demo" {
+		t.Fatalf("labels %v", labels)
+	}
+	// A failed check within the grace of the module is no incident.
+	m.checkErr = errors.New("нет пульса")
+	clk.add(time.Minute)
+	s.CheckAll(ctx, true)
+	if st, _ := s.Status("mod-demo"); st.Health == HealthUnhealthy {
+		t.Fatalf("unhealthy within grace: %+v", st)
+	}
+	m.run = false
+	s.Reconcile(ctx)
+	if d.status("alterme-mod-demo") != container.StateExited {
+		t.Fatal("module not stopped")
+	}
+	for _, st := range s.Statuses() {
+		if st.Name == "mod-demo" {
+			t.Fatal("a module among the system components")
+		}
+	}
+	if err := s.Restart(ctx, "mod-demo", "silent", "нет пульса"); err != nil || d.restarts != 1 {
+		t.Fatalf("restart: %v %d", err, d.restarts)
+	}
+	s.Remove("mod-demo")
+	if _, ok := s.Status("mod-demo"); ok {
+		t.Fatal("removed module still known")
+	}
+}
+
+func TestModuleExtraNetworksRecreatesOnChange(t *testing.T) {
+	s, d, _, _, _ := setup(t)
+	ctx := context.Background()
+	m := &fakeModule{fakeComponent: fakeComponent{spec: "v1"}, run: true, nets: []string{"alterme-internet"}}
+	s.Add(m)
+	if err := s.ReconcileComponent(ctx, "mod-demo"); err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	got := append([]string(nil), d.connected["alterme-mod-demo"]...)
+	d.mu.Unlock()
+	if !equal(got, []string{"alterme-internet"}) {
+		t.Fatalf("connected: %v", got)
+	}
+	createsBefore := d.creates
+	m.nets = nil
+	if err := s.ReconcileComponent(ctx, "mod-demo"); err != nil {
+		t.Fatal(err)
+	}
+	if d.creates != createsBefore+1 {
+		t.Fatalf("expected recreate when ExtraNetworks changed, creates=%d before=%d", d.creates, createsBefore)
 	}
 }

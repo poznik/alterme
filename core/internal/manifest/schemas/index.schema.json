@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/poznik/alterme/main/contracts/catalog/v1/index.schema.json",
+  "title": "Catalog index (catalog/index.json)",
+  "description": "See docs/core-instances.md. Each entry is a manifest by manifest/v1 with the image pinned by digest; the core checks entries against the manifest schema too.",
+  "type": "object",
+  "required": ["catalog", "modules"],
+  "properties": {
+    "catalog": {"const": 1},
+    "modules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["manifest", "id", "version", "image"],
+        "properties": {
+          "manifest": {"const": 1},
+          "id": {"type": "string"},
+          "version": {"type": "string"},
+          "image": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._/-]*(:[0-9]+)?(/[a-z0-9._-]+)*@sha256:[0-9a-f]{64}$"}
+        }
+      }
+    }
+  },
+  "additionalProperties": false
+}
