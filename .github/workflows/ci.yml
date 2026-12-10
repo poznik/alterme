@@ -42,7 +42,7 @@ jobs:
           {
             echo "core=$(match "$ci|^core/(cmd|internal)/|^core/go\.(mod|sum)$")"
             echo "web=$(match "$ci|^core/web/")"
-            echo "sdk=$(match "$ci|^sdk/|^contracts/")"
+            echo "sdk=$(match "$ci|^sdk/|^contracts/|^tools/test-nats\.sh$|^core/internal/system/images\.go$")"
             echo "image=$(match "$ci|^core/|^tools/(smoke-core|dev-up|dev-down)\.sh$")"
           } | tee -a "$GITHUB_OUTPUT"
 
@@ -103,8 +103,17 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check
       - run: uv run ruff format --check
-      - name: test (SDK and contract schemas)
+      - run: uv run mypy
+      - name: start the test NATS
+        working-directory: .
+        run: tools/test-nats.sh up
+      - name: test (SDK on NATS and contract schemas)
+        env:
+          ALTERME_REQUIRE_NATS: "1"
         run: uv run pytest
+      - name: NATS log on failure
+        if: failure()
+        run: docker logs alterme-test-nats || true
 
   image:
     needs: [changes, core, web]

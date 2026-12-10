@@ -21,3 +21,9 @@ node_modules/
 .vscode/
 core/web/dist/
 *.tsbuildinfo
+
+# SDK test server (tools/test-nats.sh)
+sdk/python/.test-nats/
+sdk/python/.mypy_cache/
+sdk/python/.pytest_cache/
+sdk/python/.ruff_cache/
