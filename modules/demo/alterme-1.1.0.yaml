@@ -1,0 +1,35 @@
+manifest: 1
+id: demo
+version: 1.1.0
+name: Блокнот
+summary: Пробный модуль для заметок со сферами и вложениями.
+kind: storage
+license: Apache-2.0
+image: 127.0.0.1:5000/alterme-demo
+instances: many
+provides:
+  rpc:
+    - interface: demo.v1
+      methods: [notes.create, notes.get, notes.update]
+  events: [demo.created.v1, audit.release.v1]
+data:
+  access: none
+  owner: true
+storage:
+  volume: true
+  database: true
+backup: [volume, database]
+config:
+  type: object
+  properties:
+    title:
+      type: string
+      title: Название блокнота
+      default: Блокнот
+secrets:
+  - key: signing_key
+    title: Ключ контрольной подписи
+ui:
+  port: 8080
+  pages:
+    - {path: /, title: Блокнот}

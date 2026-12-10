@@ -69,6 +69,13 @@ func (s *Service) wrapRPC(ctx context.Context, method string, fn func(context.Co
 			s.replyError(msg, trace, "denied", "Доступ запрещён.")
 			return
 		}
+		// NATS grants dynamic reply permissions, so the publish ACL and a
+		// sender-supplied inbox are insufficient to authenticate mutations.
+		if (method == "admin.sync-instances" || method == "admin.service-set") &&
+			(msg.Header.Get("ce-type") != "gate."+method+".v1" || !s.verifyCoreSyncMessage(msg, "")) {
+			s.replyError(msg, trace, "denied", "Доступ запрещён.")
+			return
+		}
 		res, status, err := fn(ctx, source, msg.Data)
 		if err != nil {
 			if status == "" {
@@ -188,10 +195,13 @@ func (s *Service) handleAdminSync(ctx context.Context, _ string, data []byte) (a
 	var req struct {
 		Instances []InstanceInfo `json:"instances"`
 	}
-	if err := json.Unmarshal(data, &req); err != nil {
+	if err := json.Unmarshal(data, &req); err != nil || req.Instances == nil {
 		return nil, "bad_request", errors.New("некорректный список экземпляров")
 	}
 	if err := s.store.SyncInstances(ctx, req.Instances, s.now().UTC()); err != nil {
+		if errors.Is(err, ErrBadInput) {
+			return nil, "bad_request", err
+		}
 		return nil, "internal", err
 	}
 	return map[string]bool{"ok": true}, "", nil
@@ -283,6 +293,9 @@ func (s *Service) SyncFromCore(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if reply.Header.Get("ce-type") != "core.instances.list.reply.v1" || !s.verifyCoreSyncMessage(reply, msg.Header.Get("ce-id")) {
+		return errors.New("некорректная подпись списка экземпляров")
+	}
 	if st := reply.Header.Get("alter-status"); st != "" && st != "ok" {
 		return errors.New(st)
 	}
@@ -291,6 +304,9 @@ func (s *Service) SyncFromCore(ctx context.Context) error {
 	}
 	if err := json.Unmarshal(reply.Data, &res); err != nil {
 		return err
+	}
+	if res.Instances == nil {
+		return errors.New("некорректный список экземпляров")
 	}
 	return s.store.SyncInstances(ctx, res.Instances, s.now().UTC())
 }

@@ -31,6 +31,7 @@ def test_built_headers_pass_schema():
             pass_token="header.payload.signature",
             msg_id=True,
         )
+    headers[envelope.SIGNATURE] = "A" * 86
     assert not list(VALIDATOR.iter_errors(headers))
     assert headers["ce-alterspheres"] == "family,personal"
     assert headers["Nats-Msg-Id"] == headers["ce-id"]

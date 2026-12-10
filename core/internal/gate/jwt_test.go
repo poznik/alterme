@@ -2,12 +2,15 @@ package gate
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nkeys"
 )
 
 type sampleFile struct {
@@ -16,6 +19,17 @@ type sampleFile struct {
 	Member  []string `json:"member"`
 	Service []string `json:"service"`
 	Canary  []string `json:"canary"`
+}
+
+// fixtureUserNKey derives a public NKey from an intentionally synthetic seed.
+func fixtureUserNKey(t *testing.T, fill byte) string {
+	t.Helper()
+	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{fill}, ed25519.SeedSize))
+	nkey, err := nkeys.Encode(nkeys.PrefixByteUser, private.Public().(ed25519.PublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(nkey)
 }
 
 func buildDeterministicSample(t *testing.T) sampleFile {
@@ -31,6 +45,14 @@ func buildDeterministicSample(t *testing.T) sampleFile {
 		t.Fatal(err)
 	}
 	place := "pl_family-group"
+	memberCNF, err := passConfirmation(fixtureUserNKey(t, 0x43))
+	if err != nil {
+		t.Fatal(err)
+	}
+	serviceCNF, err := passConfirmation(fixtureUserNKey(t, 0x44))
+	if err != nil {
+		t.Fatal(err)
+	}
 	memberTok, err := SignPass(rec.PrivateKey, rec.KID, PassClaims{
 		JTI:    "01JF4A00000000000000000001",
 		IAT:    now.Unix(),
@@ -39,6 +61,7 @@ func buildDeterministicSample(t *testing.T) sampleFile {
 		Sub:    "m_alice",
 		Place:  &place,
 		Bearer: "assistant",
+		CNF:    memberCNF,
 		Read:   []string{"family"},
 		Write:  []string{"family"},
 		Acts:   []string{"calendar.write"},
@@ -53,6 +76,7 @@ func buildDeterministicSample(t *testing.T) sampleFile {
 		Kind:   "service",
 		Sub:    "summary",
 		Bearer: "summary",
+		CNF:    serviceCNF,
 		Read:   []string{"work"},
 		Write:  []string{"work"},
 		Acts:   []string{},

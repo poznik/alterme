@@ -18,13 +18,15 @@ import (
 
 	"github.com/poznik/alterme/core/internal/auth"
 	"github.com/poznik/alterme/core/internal/gate"
+	"github.com/poznik/alterme/core/internal/manifest"
 	"github.com/poznik/alterme/core/internal/server"
 )
 
 // Target describes an upstream HTTP server reachable via /ui/<name>/.
 type Target struct {
-	URL *url.URL
-	Key []byte
+	URL   *url.URL
+	Key   []byte
+	Pages []manifest.UIPage
 }
 
 // Resolver maps a UI target name (e.g. "gate") to its upstream URL and HMAC key.
@@ -49,8 +51,10 @@ func New(cfg Config) http.Handler {
 	}
 	h := &handler{Config: cfg}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/ui/{name}", h.redirectSlash)
-	mux.HandleFunc("/ui/{name}/{rest...}", h.proxy)
+	mux.HandleFunc("/ui/gate", func(w http.ResponseWriter, r *http.Request) {
+		redirectSlash(w, r, "gate")
+	})
+	mux.HandleFunc("/ui/gate/{rest...}", h.proxy)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
 			http.Redirect(w, r, h.loginURL(r), http.StatusFound)
@@ -63,15 +67,24 @@ func New(cfg Config) http.Handler {
 	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusForbidden, "cross_origin", "Запрос с чужого сайта отклонён.")
 	}))
-	return securityHeaders(cop.Handler(mux))
+	return securityHeaders(cop.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rest, ok := strings.CutPrefix(r.URL.EscapedPath(), "/ui/"); ok {
+			name, page, hasSlash := strings.Cut(rest, "/")
+			if name != "gate" {
+				h.modulePage(w, r, name, page, hasSlash)
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})))
 }
 
 type handler struct {
 	Config
 }
 
-func (h *handler) redirectSlash(w http.ResponseWriter, r *http.Request) {
-	target := "/ui/" + r.PathValue("name") + "/"
+func redirectSlash(w http.ResponseWriter, r *http.Request, name string) {
+	target := "/ui/" + name + "/"
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
@@ -79,7 +92,7 @@ func (h *handler) redirectSlash(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) proxy(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
+	const name = "gate"
 	rest := "/" + strings.TrimPrefix(r.PathValue("rest"), "/")
 
 	acc, ok := h.authenticate(w, r, rest)

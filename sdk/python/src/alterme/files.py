@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
-from nats.js.errors import DigestMismatchError, NotFoundError
+from nats.js.errors import NotFoundError
 
 from . import ulid
 from .errors import FileCorrupted
@@ -145,43 +145,65 @@ class Files:
         if ref.bucket != own:
             raise PermissionError(f"only {own} can be read by this instance")
 
-    async def _checked_store(self, ref: FileRef) -> Any:
+    async def _copy(self, ref: FileRef, output: BinaryIO) -> None:
+        """Read the exact chunk subject from one metadata snapshot, without following links."""
         self._own(ref)
         store = await self._module.js.object_store(ref.bucket)
         try:
             info = await store.get_info(ref.key)
         except NotFoundError as exc:
             raise FileNotFoundError(ref.key) from exc
-        if int(info.size or 0) != ref.size or _hex_digest(info.digest) != ref.sha256:
+        if (
+            info.is_link()
+            or info.name != ref.key
+            or info.bucket != ref.bucket
+            or not isinstance(info.nuid, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]+", info.nuid)
+            or info.size != ref.size
+            or _hex_digest(info.digest) != ref.sha256
+        ):
             raise FileCorrupted("object does not match its reference")
-        return store
+
+        # Untrusted senders can understate size, omit chunks or replace metadata.
+        # Fetch one message at a time so excess bytes cannot build up in a subscription.
+        subject = f"$O.{ref.bucket}.C.{info.nuid}"
+        digest = hashlib.sha256()
+        seq = 1
+        remaining = ref.size
+        chunks = 0
+        while remaining:
+            try:
+                msg = await self._module.js.get_msg(
+                    f"OBJ_{ref.bucket}", seq=seq, subject=subject, next=True
+                )
+            except NotFoundError as exc:
+                raise FileCorrupted("missing object chunk") from exc
+            data = msg.data
+            if not data or len(data) > remaining or msg.subject != subject or not msg.seq:
+                raise FileCorrupted("invalid object chunk")
+            output.write(data)
+            digest.update(data)
+            remaining -= len(data)
+            seq = msg.seq + 1
+            chunks += 1
+        if chunks != info.chunks or digest.hexdigest() != ref.sha256:
+            raise FileCorrupted("object chunks do not match the reference")
 
     async def read(self, ref: FileRef) -> bytes:
         """The whole file in memory: for small files."""
-        store = await self._checked_store(ref)
-        try:
-            result = await store.get(ref.key)
-        except DigestMismatchError as exc:
-            raise FileCorrupted("object chunks do not match the digest") from exc
-        data = bytes(result.data or b"")
-        if len(data) != ref.size:
-            raise FileCorrupted("object size does not match its reference")
-        return data
+        with io.BytesIO() as output:
+            await self._copy(ref, output)
+            return output.getvalue()
 
     async def save(self, ref: FileRef, path: str | os.PathLike[str]) -> Path:
         """Copy the file to ``path`` (on the volume). A broken copy is removed."""
         target = Path(path)
-        store = await self._checked_store(ref)
+        self._own(ref)
         partial = target.with_name(target.name + ".partial")
         try:
             with open(partial, "wb") as stream:
-                await store.get(ref.key, writeinto=stream)
-            if partial.stat().st_size != ref.size:
-                raise FileCorrupted("object size does not match its reference")
+                await self._copy(ref, stream)
             os.replace(partial, target)
-        except DigestMismatchError as exc:
-            partial.unlink(missing_ok=True)
-            raise FileCorrupted("object chunks do not match the digest") from exc
         except BaseException:
             partial.unlink(missing_ok=True)
             raise

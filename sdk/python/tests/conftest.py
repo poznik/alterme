@@ -30,7 +30,7 @@ async def bus(nc):
 
 
 @pytest_asyncio.fixture
-async def gate(nc):
-    g = Gate()
+async def gate(nc, server):
+    g = Gate(proof_seed=server.seed.read_bytes())
     await g.serve(nc)
     return g

@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 
 	"github.com/poznik/alterme/core/internal/gate"
 	"github.com/poznik/alterme/core/internal/manifest"
+	"github.com/poznik/alterme/core/internal/natsconf"
 	"github.com/poznik/alterme/core/internal/store"
 	"github.com/poznik/alterme/core/internal/system"
 )
@@ -58,15 +60,16 @@ func (m *Manager) handleCoreInstancesList(msg *nats.Msg) {
 	if msg.Header.Get("ce-source") != "alterme://gate" || !strings.HasPrefix(msg.Reply, "_INBOX.gate.") {
 		return
 	}
-	list, err := m.snapshotInstances(context.Background())
+	ctx := context.Background()
+	list, err := m.snapshotInstances(ctx)
 	if err != nil {
-		m.replyBus(msg, "internal", map[string]string{"code": "internal", "message": err.Error()})
+		m.replyBus(ctx, msg, "internal", map[string]string{"code": "internal", "message": err.Error()})
 		return
 	}
-	m.replyBus(msg, "ok", map[string]any{"instances": list})
+	m.replyBus(ctx, msg, "ok", map[string]any{"instances": list})
 }
 
-func (m *Manager) replyBus(msg *nats.Msg, status string, body any) {
+func (m *Manager) replyBus(ctx context.Context, msg *nats.Msg, status string, body any) {
 	nc, err := m.bus.Core()
 	if err != nil {
 		return
@@ -87,13 +90,44 @@ func (m *Manager) replyBus(msg *nats.Msg, status string, body any) {
 	} else {
 		out.Header.Set("traceparent", newBusTraceparent())
 	}
+	if err := m.signCoreSync(ctx, out, msg.Header.Get("ce-id")); err != nil {
+		m.logger.Warn("sign instance snapshot reply", "err", err)
+		return
+	}
 	_ = nc.PublishMsg(out)
+}
+
+func (m *Manager) signCoreSync(ctx context.Context, msg *nats.Msg, requestID string) error {
+	users, err := m.store.NATSUsers(ctx)
+	if err != nil {
+		return err
+	}
+	core, ok := natsconf.User(users, natsconf.UserCore)
+	if !ok || core.Account != natsconf.AccountApp {
+		return errors.New("учётка ядра на шине не найдена")
+	}
+	key, err := nkeys.FromSeed(core.Seed)
+	if err != nil {
+		return err
+	}
+	defer key.Wipe()
+	return gate.SignCoreSyncMessage(msg, requestID, key.Sign)
 }
 
 func (m *Manager) snapshotInstances(ctx context.Context) ([]gate.InstanceInfo, error) {
 	rows, err := m.store.Instances(ctx)
 	if err != nil {
 		return nil, err
+	}
+	users, err := m.store.NATSUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	publicKeys := make(map[string]string, len(users))
+	for _, u := range users {
+		if u.Account == natsconf.AccountApp {
+			publicKeys[u.Name] = u.PublicKey
+		}
 	}
 	out := make([]gate.InstanceInfo, 0, len(rows))
 	for _, r := range rows {
@@ -139,6 +173,7 @@ func (m *Manager) snapshotInstances(ctx context.Context) ([]gate.InstanceInfo, e
 			IsChannel:  isChannel,
 			Acts:       acts,
 			Running:    running,
+			NKey:       publicKeys[natsconf.ModuleUser(r.Name)],
 		})
 	}
 	return out, nil
@@ -305,6 +340,11 @@ func (m *Manager) callGateAdmin(ctx context.Context, method string, body []byte)
 	msg.Header.Set("ce-time", now.Format(time.RFC3339Nano))
 	msg.Header.Set("content-type", "application/json")
 	msg.Header.Set("traceparent", newBusTraceparent())
+	if method == "sync-instances" || method == "service-set" {
+		if err := m.signCoreSync(ctx, msg, ""); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrGateUnavailable, err)
+		}
+	}
 
 	cctx, cancel := context.WithTimeout(ctx, gateTimeout)
 	defer cancel()

@@ -22,6 +22,7 @@ import (
 
 	"github.com/poznik/alterme/core/internal/docker"
 	"github.com/poznik/alterme/core/internal/manifest"
+	"github.com/poznik/alterme/core/internal/natsconf"
 	"github.com/poznik/alterme/core/internal/store"
 	"github.com/poznik/alterme/core/internal/system"
 )
@@ -436,6 +437,32 @@ secrets:
 	}
 }
 
+func TestProvisionBusDuringReload(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first error
+		want  error
+		calls int
+	}{
+		{"reload", errors.Join(errors.New("bucket"), nats.ErrNoResponders), nil, 2},
+		{"other error", nats.ErrAuthorization, nats.ErrAuthorization, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			m := &Manager{ensureBus: func(context.Context, string, *manifest.Manifest) error {
+				calls++
+				if calls == 1 {
+					return tc.first
+				}
+				return nil
+			}}
+			if err := m.provisionBus(t.Context(), "demo", nil); !errors.Is(err, tc.want) || calls != tc.calls {
+				t.Fatalf("provisionBus: %v after %d calls", err, calls)
+			}
+		})
+	}
+}
+
 func TestInstallLifecycleAndRollback(t *testing.T) {
 	extra := `
 storage: {volume: true}
@@ -606,6 +633,13 @@ func TestSnapshotInstancesRunningStates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	user, err := natsconf.NewUser(natsconf.ModuleUser("a-run"), natsconf.AccountApp, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutNATSUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
 
 	// Before Supervisor reconciles (missing from Supervisor or StateUnknown), DesiredRunning stays true.
 	list, err := mgr.snapshotInstances(ctx)
@@ -615,6 +649,9 @@ func TestSnapshotInstancesRunningStates(t *testing.T) {
 	byName := map[string]bool{}
 	for _, item := range list {
 		byName[item.Name] = item.Running
+		if (item.Name == "a-run" && item.NKey != user.PublicKey) || (item.Name == "b-stop" && item.NKey != "") {
+			t.Errorf("unexpected public NKey for %s", item.Name)
+		}
 	}
 	if !byName["a-run"] || byName["b-stop"] {
 		t.Fatalf("unexpected pre-reconcile snapshot: %+v", byName)

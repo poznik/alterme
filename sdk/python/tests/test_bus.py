@@ -2,8 +2,10 @@
 
 import asyncio
 import json
+import os
 import time
 
+import nkeys
 import pytest
 
 import alterme.module as module_mod
@@ -20,7 +22,9 @@ from alterme import (
     Timeout,
     Unavailable,
     envelope,
+    ulid,
 )
+from alterme.proof import sign_request
 from alterme.testing import run_module
 
 ECHO = {
@@ -73,7 +77,7 @@ def echo_app(schemas_dir=None) -> Module:
     @app.rpc("echo.v1", "secret", needs_pass=True)
     async def secret(req):
         req.pass_.require_read(["family"])
-        return {"sub": req.pass_.sub}
+        return {"sub": req.pass_.sub, "addressed": req.addressed}
 
     return app
 
@@ -131,7 +135,14 @@ async def test_bad_request_by_schema_and_envelope(bus, server, nc, tmp_path):
 async def test_pass_on_requests(bus, server, gate):
     async with run_module(echo_app(), instance="echo", manifest=ECHO, server=server) as app:
         token = gate.issue(bearer="echo", read=["family"], sub="m_bob")
-        assert await app.call("echo.v1", "secret", {}, pass_=token) == {"sub": "m_bob"}
+        assert await app.call("echo.v1", "secret", {}, pass_=token) == {
+            "sub": "m_bob",
+            "addressed": False,
+        }
+        assert await app.call("echo.v1", "secret", {}, pass_=token, instance="echo") == {
+            "sub": "m_bob",
+            "addressed": True,
+        }
         with pytest.raises(Denied):
             await app.call("echo.v1", "secret", {})
         with pytest.raises(Denied):
@@ -140,6 +151,94 @@ async def test_pass_on_requests(bus, server, gate):
             await app.call(
                 "echo.v1", "secret", {}, pass_=gate.issue(bearer="other", read=["family"])
             )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "missing",
+        "malformed",
+        "forged",
+        "old-pass",
+        "subject",
+        "body",
+        "id",
+        "time",
+        "spheres",
+        "pass",
+    ],
+)
+async def test_rpc_rejects_bad_proof_before_handler(bus, server, gate, change):
+    async with run_module(echo_app(), instance="echo", manifest=ECHO, server=server) as app:
+        # A handler that accepts requests both with and without a pass.
+        subject = "rpc.echo.v1.say"
+        claims = gate.claims(bearer="echo", read=["family"])
+        if change == "old-pass":
+            del claims["cnf"]
+        headers = envelope.build(
+            instance="echo", type="echo.say.v1", spheres=["family"], pass_token=gate.sign(claims)
+        )
+        body = b'{"value":1}'
+        seed = app.instance.creds.read_bytes()
+        if change == "forged":
+            seed = nkeys.encode_seed(os.urandom(32), nkeys.PREFIX_BYTE_USER)
+        headers[envelope.SIGNATURE] = sign_request(seed, subject, headers, body)
+
+        match change:
+            case "missing":
+                del headers[envelope.SIGNATURE]
+            case "malformed":
+                headers[envelope.SIGNATURE] = "not-a-signature"
+            case "subject":
+                subject += ".echo"
+            case "body":
+                body = b'{"value": 1}'
+            case "id":
+                headers[envelope.ID] = ulid.new()
+            case "time":
+                headers[envelope.TIME] = "2026-12-10T09:00:00Z"
+            case "spheres":
+                headers[envelope.SPHERES] = "work"
+            case "pass":
+                headers[envelope.PASS] = gate.issue(bearer="echo", read=["family"])
+        reply = await app.nc.request(subject, body, headers=headers, timeout=2)
+        assert reply.headers["alter-status"] == "denied", reply.data
+        assert json.loads(reply.data) == {"code": "denied", "message": "access denied"}
+        assert (await app.call("echo.v1", "say", {}, pass_=gate.issue(bearer="echo")))["said"] == {}
+
+
+async def test_release_audit_is_bound_to_verified_request(bus, server, gate):
+    stream = await bus.events("audit.release.v1")
+    app = Module()
+    manifest = {
+        "id": "vault",
+        "provides": {
+            "rpc": [{"interface": "vault.v1", "methods": ["read"]}],
+            "events": ["audit.release.v1"],
+        },
+        "uses": {"rpc": [{"interface": "vault.v1", "methods": ["read"]}]},
+    }
+
+    @app.rpc("vault.v1", "read", needs_pass=True)
+    async def read(req):
+        await app.audit_release(req, released=1, denied=0)
+        return {"jti": req.pass_.jti}
+
+    async with run_module(app, instance="vault", manifest=manifest, server=server):
+        with pytest.raises(Denied):
+            await app.call("vault.v1", "read", {})
+        result = await app.call(
+            "vault.v1", "read", {"text": "private"}, pass_=gate.issue(bearer="vault")
+        )
+        msg = await bus.js.get_msg(stream, seq=1)
+        assert msg.subject == "evt.audit.release.v1.vault"
+        assert json.loads(msg.data) == {
+            "jti": result["jti"],
+            "method": "vault.v1.read",
+            "released": 1,
+            "denied": 0,
+        }
+        assert "ce-alterpass" not in msg.headers
 
 
 async def test_gate_down_is_unavailable(bus, server, gate):
@@ -164,8 +263,12 @@ async def test_publish_dedup_and_handle(bus, server):
         run_module(listener, instance="listener", manifest=LISTENER, server=server),
     ):
         event_id = await app.publish("echo.said.v1", {"text": "раз"}, spheres=["family"])
-        headers = envelope.build(instance="echo", type="echo.said.v1", id=event_id, msg_id=True)
-        await bus.js.publish("evt.echo.said.v1.echo", b"{}", headers=headers)  # duplicate
+        retried = await app.publish(
+            "echo.said.v1", {"text": "раз"}, spheres=["family"], event_id=event_id
+        )
+        assert retried == event_id
+        with pytest.raises(ValueError, match="ULID"):
+            await app.publish("echo.said.v1", {}, event_id="")
         with pytest.raises(PermissionError):
             await app.publish("echo.other.v1", {})
         await wait_for(lambda: seen)
@@ -244,9 +347,15 @@ async def test_forged_source_on_event_goes_to_dead_letters(bus, server):
     assert not calls
 
 
-async def test_forged_source_on_request(server, nc):
+@pytest.mark.parametrize("signed", [False, True])
+async def test_forged_source_on_request(server, nc, gate, signed):
     async with run_module(echo_app(), instance="echo", manifest=ECHO, server=server):
-        headers = envelope.build(instance="raw", type="echo.say.v1")
+        token = gate.issue(bearer="raw") if signed else None
+        headers = envelope.build(instance="raw", type="echo.say.v1", pass_token=token)
+        if signed:
+            headers[envelope.SIGNATURE] = sign_request(
+                server.seed.read_bytes(), "rpc.echo.v1.say", headers, b"{}"
+            )
         sub = await nc.subscribe("_INBOX.echo.forged", max_msgs=1)
         await nc.publish("rpc.echo.v1.say", b"{}", reply="_INBOX.echo.forged", headers=headers)
         reply = await sub.next_msg(timeout=2)

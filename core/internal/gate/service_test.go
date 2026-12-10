@@ -2,9 +2,12 @@ package gate
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -29,14 +32,16 @@ func TestIssuePassRulesAndAudit(t *testing.T) {
 	svc, now := openTestService(t)
 	ctx := context.Background()
 	st := svc.Store()
+	memberKey, serviceKey := fixtureUserNKey(t, 0x43), fixtureUserNKey(t, 0x44)
 
-	if err := st.SyncInstances(ctx, []InstanceInfo{
+	instances := []InstanceInfo{
 		{Name: "tg", IsChannel: true, DataAccess: "none", Running: true},
-		{Name: "assistant", DataAccess: "pass", Running: true},
-		{Name: "other-assistant", DataAccess: "pass", Running: true},
-		{Name: "summary", DataAccess: "service", Running: true},
+		{Name: "assistant", DataAccess: "pass", Running: true, NKey: memberKey},
+		{Name: "other-assistant", DataAccess: "pass", Running: true, NKey: fixtureUserNKey(t, 0x45)},
+		{Name: "summary", DataAccess: "service", Running: true, NKey: serviceKey},
 		{Name: "raw", DataAccess: "none", DataOwner: true, Running: true},
-	}, *now); err != nil {
+	}
+	if err := st.SyncInstances(ctx, instances, *now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -85,6 +90,10 @@ func TestIssuePassRulesAndAudit(t *testing.T) {
 	if !slices.Equal(res.Read, []string{"family"}) || !slices.Equal(res.Write, []string{"family", "work"}) || !slices.Equal(res.Acts, []string{"calendar.write"}) {
 		t.Fatalf("unexpected pass rights: %+v", res)
 	}
+	memberCNF, _ := passConfirmation(memberKey)
+	if claims := readPassClaims(t, res.Pass); claims.CNF == nil || *claims.CNF != *memberCNF {
+		t.Fatal("member pass is not bound to the cached caller NKey")
+	}
 
 	// Wrong assistant -> denied, recorded in pass_log.
 	if _, err := svc.IssuePass(ctx, "other-assistant", "pl_family", "m_owner"); !errors.Is(err, ErrDenied) {
@@ -116,6 +125,10 @@ func TestIssuePassRulesAndAudit(t *testing.T) {
 	if !slices.Equal(sres.Read, []string{"work"}) || !slices.Equal(sres.Write, []string{"work"}) || len(sres.Acts) != 0 {
 		t.Fatalf("unexpected service pass: %+v", sres)
 	}
+	serviceCNF, _ := passConfirmation(serviceKey)
+	if claims := readPassClaims(t, sres.Pass); claims.CNF == nil || *claims.CNF != *serviceCNF {
+		t.Fatal("service pass is not bound to the cached caller NKey")
+	}
 
 	// PlacesList filters by caller and scopes member accounts to the place's channel.
 	places, err := svc.PlacesList(ctx, "assistant")
@@ -130,6 +143,43 @@ func TestIssuePassRulesAndAudit(t *testing.T) {
 	if err != nil || issued != 2 || denied != 4 {
 		t.Fatalf("counts: issued=%d denied=%d err=%v", issued, denied, err)
 	}
+
+	for i := range instances {
+		instances[i].NKey = ""
+	}
+	if err := st.SyncInstances(ctx, instances, *now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.IssuePass(ctx, "assistant", "pl_family", "m_owner"); !errors.Is(err, ErrDenied) {
+		t.Fatalf("member pass without a cached key: %v", err)
+	}
+	if _, err := svc.IssueServicePass(ctx, "summary"); !errors.Is(err, ErrDenied) {
+		t.Fatalf("service pass without a cached key: %v", err)
+	}
+	canary, _, err := svc.IssueCanaryPass(ctx, "family", CanaryTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claims := readPassClaims(t, canary); claims.Kind != "canary" || claims.Bearer != "gate" || claims.CNF != nil {
+		t.Fatalf("unexpected canary claims: %+v", claims)
+	}
+}
+
+func readPassClaims(t *testing.T, tok string) PassClaims {
+	t.Helper()
+	parts := strings.Split(tok, ".")
+	if len(parts) != 3 {
+		t.Fatal("invalid JWT")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims PassClaims
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		t.Fatal(err)
+	}
+	return claims
 }
 
 func TestKeyRotationAndSphereProtectionAndSync(t *testing.T) {

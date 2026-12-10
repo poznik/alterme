@@ -230,6 +230,7 @@ CREATE TABLE instances (
   rights_sha256 TEXT NOT NULL,               -- с чем согласился оператор
   consented_at  INTEGER NOT NULL,
   db_password   BLOB,
+  proxy_key     BLOB CHECK (proxy_key IS NULL OR (typeof(proxy_key) = 'blob' AND length(proxy_key) = 32)),
   created_at    INTEGER NOT NULL
 );
 
@@ -255,7 +256,7 @@ CREATE TABLE instance_secrets (
 | GET | `/api/catalog/{id}/{version}` | манифест, права человеческим языком, `rights_sha256`, схема настроек, секреты, имя по умолчанию |
 | GET | `/api/instances` | `{instances: [{name, module, version, phase, desired, state, status, message, since}]}` |
 | POST | `/api/instances` | `{module, version, name, config, secrets, rights_sha256}` → `202` |
-| GET | `/api/instances/{name}` | то же плюс `checks`, `config`, ключи заданных секретов, права |
+| GET | `/api/instances/{name}` | то же плюс `checks`, `config`, ключи заданных секретов, права и `ui_pages` при наличии доступных страниц |
 | PUT | `/api/instances/{name}/config` | `{config}` |
 | PUT | `/api/instances/{name}/secrets` | `{<key>: <value>}` |
 | POST | `/api/instances/{name}/start`, `/stop` | желаемое состояние |

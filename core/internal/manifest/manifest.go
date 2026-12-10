@@ -138,9 +138,16 @@ type Storage struct {
 	Database bool `json:"database,omitempty"`
 }
 
-// UI is the module's own web page.
+// UI describes the module's server-rendered pages.
 type UI struct {
-	Port int `json:"port"`
+	Port  int      `json:"port"`
+	Pages []UIPage `json:"pages"`
+}
+
+// UIPage names a page at an absolute path on the module server.
+type UIPage struct {
+	Path  string `json:"path"`
+	Title string `json:"title"`
 }
 
 // ErrInvalid wraps every schema or format error.

@@ -11,7 +11,8 @@
 
 ## Статус
 
-Этап 0а — платформа: [план](docs/plan-stage0.md). Ставить пока нечего.
+Этап 0а — [платформа](docs/plan-stage0.md). Для проверки на стенде есть
+[пробный блокнот](docs/demo.md). Обновления и снимки установки — следующий шаг.
 
 - [Архитектура и принятые решения](docs/architecture.html) — откройте файл в
   браузере.
@@ -25,7 +26,7 @@
 | `core/web/` | веб ядра на TypeScript + React | `npm ci && npm run lint && npm test && npm run build` |
 | `sdk/python/` | SDK модулей и тесты схем | `tools/test-nats.sh up`, затем `uv sync && uv run ruff check && uv run mypy && uv run pytest` |
 | `contracts/` | JSON Schema контрактов с примерами | в тестах SDK |
-| `modules/` | модули первой волны | появятся с шага 7 |
+| `modules/demo/` | пробный блокнот, три версии | после `tools/test-nats.sh up` выполнить `sh tools/test-demo.sh` |
 
 Образ ядра: `docker build core`. CI на PR собирает его под amd64 и гоняет дым, в
 `main` — ещё и под arm64 и публикует, только если дым прошёл. Проверка образа —

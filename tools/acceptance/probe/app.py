@@ -16,6 +16,11 @@ from alterme.instance import Manifest
 app = Module()
 _manifest = Manifest.load()
 
+if ("probe.v1", "demo.check") in _manifest.provides_rpc:
+    import demo_check
+
+    demo_check.register(app)
+
 _peer_file_ok = False
 _peer_event_ok = False
 _exchange_task: asyncio.Task[None] | None = None

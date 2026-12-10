@@ -161,6 +161,10 @@ func (g *Gate) Prepare(ctx context.Context, _ bool) error {
 	if !ok {
 		return errors.New("учётка шины для вахтёра не создана")
 	}
+	core, ok := natsconf.User(users, natsconf.UserCore)
+	if !ok {
+		return errors.New("учётка шины для ядра не создана")
+	}
 	proxyKey, err := g.proxyKeyEncoded(ctx)
 	if err != nil {
 		return err
@@ -171,11 +175,13 @@ func (g *Gate) Prepare(ctx context.Context, _ bool) error {
 		}
 		_ = os.Chmod(g.confDir, 0o755)
 		cfgBody, err := json.Marshal(struct {
-			NATSURL string `json:"nats_url"`
-			Listen  string `json:"listen"`
+			NATSURL  string `json:"nats_url"`
+			Listen   string `json:"listen"`
+			CoreNKey string `json:"core_nkey"`
 		}{
-			NATSURL: g.bus.URL(),
-			Listen:  ":" + gateHTTPPort,
+			NATSURL:  g.bus.URL(),
+			Listen:   ":" + gateHTTPPort,
+			CoreNKey: core.PublicKey,
 		})
 		if err != nil {
 			return err

@@ -243,6 +243,13 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>95 <span class="tag ok">решён</span></td><td><b>Живая канарейка.</b> <code>data.owner</code>, прогон по каждой сфере, пульс <code>sys.gate.health</code> — <a href="core-gate.md">core-gate.md</a>.</td></tr>
 <tr><td>96 <span class="tag ok">решён</span></td><td><b>Удаление экземпляра и участника.</b> чистка мест канала, сохранение мест с обнулением помощника — <a href="core-gate.md">core-gate.md</a>.</td></tr>
 <tr><td>97 <span class="tag ok">решён</span></td><td><b>Приёмка шага 6.</b> права, прокси, остановка ядра, канарейка с утечкой, срочная смена ключа — <a href="core-gate.md">core-gate.md</a>.</td></tr>
+<tr><td>98 <span class="tag ok">решён</span></td><td><b>Пробный модуль.</b> Блокнот с заметками, сферами и вложениями — <a href="demo.md">demo.md</a>.</td></tr>
+<tr><td>99 <span class="tag ok">решён</span></td><td><b>Клиент блокнота.</b> В приёмке запросы выполняет существующая проба, в каталоге один модуль demo.</td></tr>
+<tr><td>100 <span class="tag ok">решён</span></td><td><b>Хранение.</b> Заметки и метаданные в Postgres, файлы на томе, проверка размера и SHA-256.</td></tr>
+<tr><td>101 <span class="tag ok">решён</span></td><td><b>Версии demo.</b> 1.1 добавляет теги миграцией без новых прав, 2.0 получает право публикации demo.updated.v1.</td></tr>
+<tr><td>102 <span class="tag ok">решён</span></td><td><b>Страница модуля.</b> Серверный HTML без скриптов, ограничения CSP накладывает прокси. На странице только состояние и самопроверка.</td></tr>
+<tr><td>103 <span class="tag ok">решён</span></td><td><b>Подтверждение отправителя.</b> Вахтёр связывает пропуск с открытым NKey экземпляра. SDK подписывает RPC и проверяет подпись до вызова метода. Записи demo адресные, повторы исключает БД — <a href="contracts/bus.md">шина</a>.</td></tr>
+<tr><td>104 <span class="tag ok">решён</span></td><td><b>События блокнота.</b> Изменение заметки и исходящее событие сохраняются одной транзакцией. До подтверждения JetStream модуль повторяет отправку с тем же идентификатором.</td></tr>
 <tr><td>7 <span class="tag ok">решён</span></td><td><b>СУБД.</b> Postgres, см. решения.</td></tr>
 </table></div>
 
@@ -253,7 +260,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>3 <span class="tag ok">готово</span></td><td><b>Ядро и стек</b> — <a href="core.md">core.md</a>. Язык ядра, SDK модулей, установщик, веб-интерфейс.</td></tr>
 <tr><td>4 <span class="tag ok">готово</span></td><td><b>Переезд из secondme</b> — <a href="migration.md">migration.md</a>. Данные lake и знаний, порядок переключения.</td></tr>
 <tr><td>5 <span class="tag ok">готово</span></td><td><b>Ревизия сложности и оценка железа</b> — развилки 24–31, <a href="core.md">core.md</a>.</td></tr>
-<tr><td>6 <span class="tag open">идёт</span></td><td><b>Этап 0а: платформа для своих</b> — <a href="plan-stage0.md">plan-stage0.md</a>. Шаги 1–5 готовы (<a href="core-login.md">core-login.md</a>, <a href="core-system.md">core-system.md</a>, <a href="sdk-python.md">sdk-python.md</a>, <a href="core-instances.md">core-instances.md</a>); шаг 6 — вахтёр и прокси страниц, <a href="core-gate.md">core-gate.md</a>.</td></tr>
+<tr><td>6 <span class="tag open">идёт</span></td><td><b>Этап 0а: платформа для своих</b> — <a href="plan-stage0.md">план</a>. Шаги 1–7 реализованы, включая <a href="core-gate.md">вахтёра</a> и <a href="demo.md">пробный блокнот</a>. Дальше — обновления, откат и снимок установки.</td></tr>
 </table></div>
 
 <h2>Из secondme</h2>

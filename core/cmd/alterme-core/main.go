@@ -193,13 +193,14 @@ func serve(args []string, logger *slog.Logger) error {
 	var comps server.Components
 	var insts server.Instances
 	var gateComp *system.Gate
+	var mgr *instances.Manager
 	if *dockerAddr != "" {
 		d, sup, nats, pg, gc, err := supervisor(*install, *dockerAddr, *runDir, st, logger)
 		if err != nil {
 			return err
 		}
 		defer nats.Close()
-		mgr := instances.NewManager(instances.Config{
+		mgr = instances.NewManager(instances.Config{
 			Install:      *install,
 			InstancesDir: filepath.Join(*runDir, "instances"),
 			Docker:       d,
@@ -261,7 +262,14 @@ func serve(args []string, logger *slog.Logger) error {
 						}
 						return uiproxy.Target{URL: gateComp.UpstreamURL(), Key: key}, true, nil
 					}
-					return uiproxy.Target{}, false, nil
+					if mgr == nil {
+						return uiproxy.Target{}, false, nil
+					}
+					upstream, err := mgr.ResolveUI(rctx, name)
+					if upstream == nil {
+						return uiproxy.Target{}, false, err
+					}
+					return uiproxy.Target{URL: upstream.URL, Key: upstream.Key, Pages: upstream.Pages}, true, err
 				},
 			}),
 			TLSConfig:         tlsCfg,

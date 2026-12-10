@@ -1,0 +1,7 @@
+{
+  "jti": "01JF4A00000000000000000001",
+  "method": "demo.v1.notes.get",
+  "released": 1,
+  "denied": 0,
+  "token": "forbidden"
+}

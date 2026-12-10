@@ -23,7 +23,7 @@ from nats.errors import TimeoutError as NatsTimeout
 from nats.js.client import JetStreamContext
 from nats.js.errors import NotFoundError
 
-from . import envelope, schemas, trace
+from . import envelope, proof, schemas, trace, ulid
 from . import instance as instance_files
 from . import log as json_log
 from .errors import (
@@ -84,6 +84,7 @@ class Request:
     body: Any
     envelope: envelope.Envelope
     pass_: Pass | None = None
+    addressed: bool = False
 
     @property
     def source(self) -> str:
@@ -390,7 +391,9 @@ class Module:
         name, version = split_interface(rpc.interface)
         expected_type = f"{name}.{rpc.method}.{version}"
         try:
-            env = envelope.parse(msg.headers)
+            headers = msg.headers or {}
+            # Proof failures on RPCs produce denied, distinct from a malformed envelope.
+            env = envelope.parse(headers, check_signature_format=False)
         except EnvelopeError as exc:
             await self._reply_error(msg, BadRequest("bad envelope", details={"envelope": str(exc)}))
             return
@@ -400,19 +403,27 @@ class Module:
                 if env.type != expected_type:
                     raise BadRequest(f"type {env.type} on the address of {expected_type}")
                 if not msg.reply.startswith(f"_INBOX.{env.instance}."):
-                    # The bus lets an instance read only its own _INBOX: a forged
-                    # ce-source would send the answer to someone who cannot read it.
                     raise BadRequest("ce-source does not match the reply address")
+                pass_ = None
+                if env.pass_token is not None:
+                    if not headers.get(envelope.SIGNATURE):
+                        raise Denied("missing RPC proof")
+                    pass_ = await self.passes.verify(env.pass_token, env.instance)
+                    if pass_.confirmation_key is None:
+                        raise Denied("this pass cannot be used for RPC")
+                    proof.verify_request(pass_.confirmation_key, msg.subject, headers, msg.data)
                 body = envelope.decode_body(msg.data)
                 validator = schemas.find(self._schema_roots, name, version, f"{rpc.method}.request")
                 if validator is not None:
                     found = schemas.errors(validator, body)
                     if found:
                         raise BadRequest(details={"errors": found})
-                pass_ = None
-                if rpc.needs_pass or env.pass_token:
-                    pass_ = await self.passes.verify(env.pass_token, env.instance)
-                result = await rpc.fn(Request(rpc.interface, rpc.method, body, env, pass_))
+                if rpc.needs_pass and pass_ is None:
+                    raise Denied("no pass")
+                addressed = msg.subject == f"rpc.{name}.{version}.{rpc.method}.{self.instance.name}"
+                result = await rpc.fn(
+                    Request(rpc.interface, rpc.method, body, env, pass_=pass_, addressed=addressed)
+                )
                 await self._reply(msg, result)
             except EnvelopeError as exc:
                 status = "bad_request"
@@ -482,10 +493,13 @@ class Module:
             spheres=spheres,
             pass_token=token,
         )
-        try:
-            reply = await self.nc.request(
-                subject, envelope.encode_body(body), timeout=timeout, headers=headers
+        data = envelope.encode_body(body)
+        if token is not None:
+            headers[envelope.SIGNATURE] = proof.sign_request(
+                self.instance.creds.read_bytes(), subject, headers, data
             )
+        try:
+            reply = await self.nc.request(subject, data, timeout=timeout, headers=headers)
         except NoRespondersError as exc:
             raise Unavailable(f"no one answers {subject}", retry_after=5) from exc
         except NatsTimeout as exc:
@@ -509,6 +523,22 @@ class Module:
 
     # -- events ------------------------------------------------------------------------
 
+    async def audit_release(self, req: Request, *, released: int, denied: int) -> str:
+        """Record an access decision before releasing data. Wait for the JetStream ack."""
+        if req.pass_ is None:
+            raise Denied("release audit requires a verified pass")
+        if any(type(count) is not int or count < 0 for count in (released, denied)):
+            raise ValueError("release counts must be non-negative integers")
+        return await self.publish(
+            "audit.release.v1",
+            {
+                "jti": req.pass_.jti,
+                "method": f"{req.interface}.{req.method}",
+                "released": released,
+                "denied": denied,
+            },
+        )
+
     async def publish(
         self,
         event_type: str,
@@ -516,8 +546,11 @@ class Module:
         *,
         spheres: list[str] | tuple[str, ...] | None = None,
         subject: str | None = None,
+        event_id: str | None = None,
     ) -> str:
-        """Publish an event of this instance and wait for the stream. Returns its id."""
+        """Wait for the stream ack. Use a persisted event_id when retrying an outbox item."""
+        if event_id is not None and not ulid.PATTERN.fullmatch(event_id):
+            raise ValueError("event_id must be a ULID")
         if self._manifest is not None and event_type not in self._manifest.provides_events:
             raise PermissionError(f"{event_type} is not in provides.events of the manifest")
         headers = envelope.build(
@@ -525,6 +558,7 @@ class Module:
             type=event_type,
             spheres=spheres,
             subject=subject,
+            id=event_id,
             msg_id=True,
         )
         await self.js.publish(

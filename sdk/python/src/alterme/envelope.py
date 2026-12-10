@@ -27,11 +27,12 @@ DATASCHEMA = "ce-dataschema"
 CONTENT_TYPE = "content-type"
 SPHERES = "ce-alterspheres"
 PASS = "ce-alterpass"  # noqa: S105 - a header name
+SIGNATURE = "ce-altersig"
 TRACEPARENT = "traceparent"
 MSG_ID = "Nats-Msg-Id"
 
 REQUIRED = (SPECVERSION, ID, SOURCE, TYPE, TIME, CONTENT_TYPE, TRACEPARENT)
-KNOWN = {*REQUIRED, SUBJECT, DATASCHEMA, SPHERES, PASS, MSG_ID}
+KNOWN = {*REQUIRED, SUBJECT, DATASCHEMA, SPHERES, PASS, SIGNATURE, MSG_ID}
 
 NAME = r"[a-z0-9]+(-[a-z0-9]+)*"
 INSTANCE = re.compile(rf"^{NAME}$")
@@ -115,7 +116,9 @@ def build(
     return headers
 
 
-def problems(headers: Mapping[str, str] | None) -> list[str]:
+def problems(
+    headers: Mapping[str, str] | None, *, check_signature_format: bool = True
+) -> list[str]:
     """Everything wrong with these headers; empty when they are a valid envelope.
 
     Unknown headers are wrong, as in the schema; server headers ``Nats-*`` are skipped.
@@ -142,12 +145,19 @@ def problems(headers: Mapping[str, str] | None) -> list[str]:
     for name, ok in checks.items():
         if name in h and not ok(h[name]):
             found.append(f"bad {name}")
+    if SIGNATURE in h and PASS not in h:
+        found.append(f"{SIGNATURE} requires {PASS}")
+    if check_signature_format and PASS in h:
+        if SIGNATURE not in h:
+            found.append(f"missing {SIGNATURE}")
+        elif not re.fullmatch(r"[A-Za-z0-9_-]{86}", h[SIGNATURE]):
+            found.append(f"bad {SIGNATURE}")
     return found
 
 
-def parse(headers: Mapping[str, str] | None) -> Envelope:
+def parse(headers: Mapping[str, str] | None, *, check_signature_format: bool = True) -> Envelope:
     """Check the headers of a received message and return its envelope."""
-    found = problems(headers)
+    found = problems(headers, check_signature_format=check_signature_format)
     if found:
         raise EnvelopeError("; ".join(found))
     h = dict(headers or {})

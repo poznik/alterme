@@ -56,7 +56,7 @@
 
 | Файл | Что |
 |---|---|
-| `gate.json` | `{"nats_url": "nats://<i>-nats:4222", "listen": ":8080"}` |
+| `gate.json` | `{"nats_url": "nats://<i>-nats:4222", "listen": ":8080", "core_nkey": "<открытый NKey ядра>"}` |
 | `nats.creds` | seed `SU…` учётки `gate` |
 | `proxy.key` | 32 случайных байта в base64url для проверки подписи прокси |
 
@@ -101,6 +101,18 @@
 | `rpc.gate.v1.admin.service-set` | только учётка `core` | задаёт служебные сферы экземпляра |
 | `rpc.gate.v1.admin.instance-usage` | только учётка `core` | возвращает места, где экземпляр является каналом или обслуживающим |
 | `rpc.gate.v1.admin.status` | только учётка `core` | сводка: `kid`, выдачи и отказы за сутки, итог последней канарейки |
+
+### Привязка пропуска к экземпляру (шаг 7)
+
+В списке экземпляров ядро передаёт открытые пользовательские NKey.
+Вахтёр сохраняет их в кеше. Без ключа предъявителя выдача пропуска участника
+или службы запрещена. Подтверждение владения ключом описано в
+[контракте шины](contracts/bus.md).
+
+Ядро подписывает своим NKey запросы `admin.sync-instances`, `admin.service-set`
+и ответы на `instances.list`. Вахтёр проверяет подпись по `core_nkey` из
+смонтированного файла, адрес, тип операции, время (±30 с) и хеш тела.
+У ответа подпись также связывает адрес ответа с идентификатором запроса.
 
 ### Канарейка и пульс
 
@@ -218,6 +230,7 @@ CREATE TABLE instances_cache (
   is_channel   INTEGER NOT NULL DEFAULT 0 CHECK (is_channel IN (0, 1)),
   acts         TEXT NOT NULL DEFAULT '[]',
   running      INTEGER NOT NULL DEFAULT 0 CHECK (running IN (0, 1)),
+  nkey         TEXT NOT NULL DEFAULT '',
   updated_at   INTEGER NOT NULL
 );
 
