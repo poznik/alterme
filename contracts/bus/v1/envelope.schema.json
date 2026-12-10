@@ -16,9 +16,11 @@
     "content-type": {"const": "application/json"},
     "ce-alterspheres": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*(,[a-z0-9]+(-[a-z0-9]+)*)*$"},
     "ce-alterpass": {"type": "string", "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"},
+    "ce-altersig": {"type": "string", "pattern": "^[A-Za-z0-9_-]{86}$", "maxLength": 86},
     "traceparent": {"type": "string", "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"},
     "Nats-Msg-Id": {"$ref": "#/$defs/ulid"}
   },
+  "dependentRequired": {"ce-alterpass": ["ce-altersig"], "ce-altersig": ["ce-alterpass"]},
   "additionalProperties": false,
   "$defs": {
     "ulid": {"type": "string", "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"}

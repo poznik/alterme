@@ -203,6 +203,7 @@ export type InstanceSummary = {
 export type SecretState = SecretSpec & { set: boolean };
 
 export type InstanceDetail = InstanceSummary & {
+  uiPages?: { path: string; title: string }[];
   dataAccess?: string;
   serviceSpheres?: string[];
   places?: PlaceUsage[];
@@ -351,6 +352,15 @@ export function parseInstanceDetail(v: unknown): InstanceDetail | null {
     rights,
   };
   if (typeof v.data_access === "string") out.dataAccess = v.data_access;
+  if (v.ui_pages !== undefined) {
+    const pages = parseArray(v.ui_pages, (page) => {
+      if (!isRecord(page) || typeof page.path !== "string" || typeof page.title !== "string") return null;
+      if (!page.path.startsWith(`/ui/${sum.name}/`) || !/^\/ui\/[a-z0-9-]+\/[A-Za-z0-9/_-]*$/.test(page.path)) return null;
+      return { path: page.path, title: page.title };
+    });
+    if (!pages) return null;
+    out.uiPages = pages;
+  }
   if (v.service_spheres !== undefined) {
     const sp = parseStringArray(v.service_spheres);
     if (!sp) return null;

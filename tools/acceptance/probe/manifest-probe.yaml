@@ -10,15 +10,20 @@ instances: many
 provides:
   rpc:
     - interface: probe.v1
-      methods: [ping]
+      methods: [ping, demo.check]
   events:
     - probe.pinged.v1
 uses:
   rpc:
     - interface: probe.v1
-      methods: [ping, secret]
+      methods: [ping, secret, demo.check]
+    - interface: demo.v1
+      methods: [notes.create, notes.get, notes.update]
   events:
     - probe.pinged.v1
+    - demo.created.v1
+    - demo.updated.v1
+    - audit.release.v1
 data:
   access: pass
 storage:

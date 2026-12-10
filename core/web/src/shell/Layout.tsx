@@ -70,7 +70,7 @@ export function Layout({ account, onSignedOut }: { account: Account; onSignedOut
             {error}
           </p>
         )}
-        <Outlet />
+        <Outlet context={{ uiPort }} />
       </main>
     </div>
   );

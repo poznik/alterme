@@ -23,7 +23,8 @@ from nats.aio.client import Client
 from .. import envelope, ulid
 from ..errors import BadRequest, BusError, Denied, from_reply
 from ..module import Module
-from .gate import Gate
+from ..proof import sign_request
+from .gate import TEST_PROOF_SEED, Gate
 
 CALLER = "canary-caller"
 OTHER = "canary-thief"
@@ -56,26 +57,45 @@ class CanaryCall:
     """
 
     def __init__(
-        self, nc: Client, source: str, token: str | None, *, reply_as: str | None = None
+        self,
+        nc: Client,
+        source: str,
+        token: str | None,
+        *,
+        reply_as: str | None = None,
+        proof_seed: bytes = TEST_PROOF_SEED,
     ) -> None:
         self.nc = nc
         self.source = source
         self.token = token
         self.reply_as = reply_as
+        self.proof_seed = proof_seed
 
     async def __call__(
-        self, interface: str, method: str, body: Any = None, *, instance: str | None = None
+        self,
+        interface: str,
+        method: str,
+        body: Any = None,
+        *,
+        instance: str | None = None,
+        message_id: str | None = None,
     ) -> Any:
         name, _, version = interface.rpartition(".")
         subject = f"rpc.{name}.{version}.{method}" + (f".{instance}" if instance else "")
         headers = envelope.build(
-            instance=self.source, type=f"{name}.{method}.{version}", pass_token=self.token
+            instance=self.source,
+            type=f"{name}.{method}.{version}",
+            pass_token=self.token,
+            id=message_id,
         )
+        data = envelope.encode_body(body)
+        if self.token is not None:
+            headers[envelope.SIGNATURE] = sign_request(self.proof_seed, subject, headers, data)
         token = self.nc.new_inbox().rsplit(".", 1)[-1]
         inbox = f"_INBOX.{self.reply_as or self.source}.{token}"
         sub = await self.nc.subscribe(inbox, max_msgs=1)
         try:
-            await self.nc.publish(subject, envelope.encode_body(body), reply=inbox, headers=headers)
+            await self.nc.publish(subject, data, reply=inbox, headers=headers)
             reply = await sub.next_msg(timeout=10)
         finally:
             with contextlib.suppress(Exception):

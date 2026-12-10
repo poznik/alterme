@@ -8,7 +8,6 @@ the spheres of its records.
 from __future__ import annotations
 
 import asyncio
-import base64
 import logging
 import time
 from collections.abc import Awaitable, Callable, Iterable
@@ -19,6 +18,7 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .errors import Denied, Unavailable
+from .proof import public_key_from_jwk
 
 log = logging.getLogger("alterme.passes")
 
@@ -52,6 +52,7 @@ class Pass:
     acts: frozenset[str]
     iat: int
     exp: int
+    confirmation_key: Ed25519PublicKey | None = None
 
     def can_read(self, spheres: Iterable[str]) -> bool:
         """A record is visible only when it has spheres and all of them are in ``read``."""
@@ -70,14 +71,6 @@ class Pass:
     def require_act(self, name: str) -> None:
         if name not in self.acts:
             raise Denied("action outside the pass")
-
-
-def public_key_from_jwk(jwk: dict[str, Any]) -> Ed25519PublicKey:
-    if jwk.get("kty") != "OKP" or jwk.get("crv") != "Ed25519":
-        raise ValueError("not an Ed25519 key")
-    x = str(jwk["x"])
-    raw = base64.urlsafe_b64decode(x + "=" * (-len(x) % 4))
-    return Ed25519PublicKey.from_public_bytes(raw)
 
 
 def parse_jwks(body: Any) -> dict[str, Ed25519PublicKey]:
@@ -252,6 +245,18 @@ class PassVerifier:
         for name in ("iat", "exp"):
             if not isinstance(claims[name], int) or isinstance(claims[name], bool):
                 raise Denied(f"pass field {name} is not a number")
+        confirmation_key = None
+        if kind in ("member", "service"):
+            confirmation = claims.get("cnf")
+            jwk = confirmation.get("jwk") if isinstance(confirmation, dict) else None
+            if not isinstance(jwk, dict):
+                raise Denied("pass has no proof key")
+            try:
+                confirmation_key = public_key_from_jwk(jwk)
+            except ValueError as exc:
+                raise Denied("invalid pass proof key") from exc
+        elif "cnf" in claims:
+            raise Denied("canary pass has a proof key")
         return Pass(
             token=token,
             jti=claims["jti"],
@@ -264,6 +269,7 @@ class PassVerifier:
             acts=spheres("acts"),
             iat=claims["iat"],
             exp=claims["exp"],
+            confirmation_key=confirmation_key,
         )
 
 

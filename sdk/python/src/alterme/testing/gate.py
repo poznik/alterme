@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import time
 from collections.abc import Iterable
 from typing import Any
 
 import jwt
+import nkeys
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from nats.aio.client import Client
@@ -22,6 +24,7 @@ from .. import ulid
 from ..passes import AUDIENCE, ISSUER, TYP
 
 KEYS_SUBJECT = "rpc.gate.v1.keys"
+TEST_PROOF_SEED: bytes = nkeys.encode_seed(os.urandom(32), nkeys.PREFIX_BYTE_USER)
 
 
 def _b64(data: bytes) -> str:
@@ -41,11 +44,18 @@ def jwk(kid: str, key: Ed25519PrivateKey) -> dict[str, str]:
 
 
 class Gate:
-    def __init__(self) -> None:
+    def __init__(self, *, proof_seed: bytes = TEST_PROOF_SEED) -> None:
         self.keys: dict[str, Ed25519PrivateKey] = {}
         self.kid = self._new_key()
         self.requests = 0
         self._sub: Subscription | None = None
+        _, raw = nkeys.decode_seed(proof_seed.strip())
+        proof_key = Ed25519PrivateKey.from_private_bytes(raw)
+        self._proof_jwk = {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": _b64(proof_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)),
+        }
 
     def _new_key(self) -> str:
         kid = ulid.new()
@@ -106,6 +116,8 @@ class Gate:
         }
         if kind == "member" and place is not None:
             claims["place"] = place
+        if kind in ("member", "service"):
+            claims["cnf"] = {"jwk": self._proof_jwk.copy()}
         return claims
 
     def sign(

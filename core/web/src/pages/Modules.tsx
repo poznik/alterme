@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useOutletContext, useParams } from "react-router";
 import {
   ApiError,
   errorMessage,
@@ -135,6 +135,7 @@ export function ModuleDetail() {
 
 function ModuleDetailView({ name }: { name: string }) {
   const navigate = useNavigate();
+  const { uiPort } = useOutletContext<{ uiPort?: number }>();
 
   const [det, setDet] = useState<InstanceDetail | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
@@ -382,6 +383,21 @@ function ModuleDetailView({ name }: { name: string }) {
         <p className="error" role="alert">
           {powerErr}
         </p>
+      )}
+
+      {uiPort && det.uiPages && det.uiPages.length > 0 && (
+        <section className="card">
+          <h2>Страницы модуля</h2>
+          <ul>
+            {det.uiPages.map((page) => (
+              <li key={page.path}>
+                <a href={`https://${window.location.hostname}:${uiPort}${page.path}`} target="_blank" rel="noreferrer">
+                  {page.title} ↗
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {det.checks.length > 0 && (

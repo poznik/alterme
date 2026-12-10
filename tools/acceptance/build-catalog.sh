@@ -1,0 +1,51 @@
+#!/bin/sh
+# Usage: sh tools/acceptance/build-catalog.sh <registry-host:port> <index.json> [--with-probes]
+# The caller starts the local registry before building the catalog.
+set -eu
+
+registry=${1:?registry host:port}
+out=${2:?catalog output path}
+with_probes=${3:-}
+case "$with_probes" in
+""|--with-probes) ;;
+*) echo "unknown option: $with_probes" >&2; exit 2 ;;
+esac
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+ctx=$(mktemp -d)
+trap 'rm -rf "$ctx"' EXIT
+
+mkdir -p "$ctx/sdk/python" "$ctx/modules/demo"
+cp -R "$root/contracts" "$ctx/contracts"
+cp -R "$root/sdk/python/src" "$root/sdk/python/pyproject.toml" "$root/sdk/python/README.md" "$ctx/sdk/python/"
+cp -R "$root/modules/demo/." "$ctx/modules/demo/"
+printf '%s\n' '**/__pycache__' '**/.venv' '**/*.py[cod]' > "$ctx/.dockerignore"
+
+build_entry() {
+  module_dir=$1
+  image=$2
+  version=$3
+  manifest=$4
+  docker build -f "$ctx/$module_dir/Dockerfile" \
+    --build-arg "MANIFEST=$manifest" --build-arg "REGISTRY=$registry" \
+    -t "$registry/$image:$version" "$ctx" >&2
+  docker push "$registry/$image:$version" >&2
+  image_refs=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$registry/$image:$version")
+  image_ref=$(printf '%s\n' "$image_refs" | awk -v prefix="$registry/$image@" 'index($0, prefix) == 1 {print; exit}')
+  # catalog.py sets image to this reference. The Dockerfile sets the same repository without the digest.
+  printf '%s=%s\n' "$ctx/$module_dir/$manifest" "${image_ref:?missing registry digest for $image:$version}"
+}
+
+demo_10=$(build_entry modules/demo alterme-demo 1.0.0 alterme.yaml)
+demo_11=$(build_entry modules/demo alterme-demo 1.1.0 alterme-1.1.0.yaml)
+demo_20=$(build_entry modules/demo alterme-demo 2.0.0 alterme-2.0.0.yaml)
+set -- --entry "$demo_10" --entry "$demo_11" --entry "$demo_20"
+if [ "$with_probes" = --with-probes ]; then
+  mkdir -p "$ctx/tools/acceptance/probe"
+  cp -R "$here/probe/." "$ctx/tools/acceptance/probe/"
+  probe=$(build_entry tools/acceptance/probe alterme-probe 1.0.0 manifest-probe.yaml)
+  probe_net=$(build_entry tools/acceptance/probe alterme-probe-net 1.0.0 manifest-probe-net.yaml)
+  set -- "$@" --entry "$probe" --entry "$probe_net"
+fi
+
+uv --project "$root/sdk/python" run python "$here/../catalog.py" --out "$out" "$@"

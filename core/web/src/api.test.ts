@@ -170,20 +170,24 @@ describe("catalog and instances", () => {
       defaultName: "demo",
     });
 
-    expect(
-      parseInstanceDetail({
-        name: "demo",
-        module: "demo",
-        version: "1.0.0",
-        phase: "ready",
-        desired: "running",
-        state: "running",
-        status: "ok",
-        checks: [{ name: "db", status: "ok" }],
-        config: { a: 1 },
-        secrets: [{ key: "tok", title: "Токен", set: true }],
-        rights: [{ kind: "data", text: "none" }],
-      }),
-    ).toMatchObject({ name: "demo", status: "ok", checks: [{ name: "db", status: "ok" }] });
+    const detail = {
+      name: "demo",
+      module: "demo",
+      version: "1.0.0",
+      phase: "ready",
+      desired: "running",
+      state: "running",
+      status: "ok",
+      checks: [{ name: "db", status: "ok" }],
+      config: { a: 1 },
+      secrets: [{ key: "tok", title: "Токен", set: true }],
+      rights: [{ kind: "data", text: "none" }],
+    };
+    expect(parseInstanceDetail(detail)).toMatchObject({ name: "demo", status: "ok", checks: [{ name: "db", status: "ok" }] });
+    const pages = [{ path: "/ui/demo/", title: "Блокнот" }];
+    expect(parseInstanceDetail({ ...detail, ui_pages: pages })?.uiPages).toEqual(pages);
+    for (const path of ["/ui/other/", "/ui/demo/../gate/", "//example.com/", "/ui/demo/%2e%2e/gate/"]) {
+      expect(parseInstanceDetail({ ...detail, ui_pages: [{ path, title: "Блокнот" }] })).toBeNull();
+    }
   });
 });

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Acceptance test of module instances: local registry by digest, catalog index,
 # consent, sandboxed probe & probe-net, isolation (bus, files, DB, volume,
-# read-only rootfs, internet toggle), hot config reload, stop/start, removal.
+# read-only rootfs, internet toggle), demo notebook, hot config reload,
+# stop/start, removal.
 # Usage: tools/acceptance.sh <core-image-tag> [--no-build]
 set -eu
 
@@ -20,6 +21,7 @@ tmpdir=$(mktemp -d)
 jar=$tmpdir/cookies
 tcp_port_file=$tmpdir/tcp_port
 tcp_pid=""
+demo_instances="demo-v10 demo-v11 demo-v20"
 
 cleanup() {
   if [ -n "$tcp_pid" ]; then
@@ -39,6 +41,9 @@ fail() {
   echo "--- gate log"; docker logs "$i-gate" 2>&1 | tail -30 || true
   echo "--- probe-a log"; docker logs "$i-mod-probe-a" 2>&1 | tail -30 || true
   echo "--- probe-b log"; docker logs "$i-mod-probe-b" 2>&1 | tail -30 || true
+  for demo_log in $demo_instances; do
+    echo "--- $demo_log log"; docker logs "$i-mod-$demo_log" 2>&1 | tail -30 || true
+  done
   exit 1
 }
 
@@ -79,35 +84,9 @@ tcp_pid=$!
 wait_for 10 test -s "$tcp_port_file" || fail "TCP listener failed"
 tcp_port=$(cat "$tcp_port_file")
 
-# 2. Build & push probe and probe-net images to the local registry, build index.json.
+# 2. Build & push the demo and probe images, then write the local catalog.
 reg_host="127.0.0.1:$reg_port"
-ctx_dir="$tmpdir/ctx"
-mkdir -p "$ctx_dir/sdk/python" "$ctx_dir/tools/acceptance/probe"
-cp -R "$root/contracts" "$ctx_dir/contracts"
-cp -R "$root/sdk/python/src" "$root/sdk/python/pyproject.toml" "$root/sdk/python/README.md" "$ctx_dir/sdk/python/"
-cp -R "$here/acceptance/probe/." "$ctx_dir/tools/acceptance/probe/"
-
-docker build -f "$ctx_dir/tools/acceptance/probe/Dockerfile" \
-  --build-arg MANIFEST=manifest-probe.yaml \
-  --build-arg REGISTRY="$reg_host" \
-  -t "$reg_host/alterme-probe:1.0.0" "$ctx_dir" >/dev/null
-docker push "$reg_host/alterme-probe:1.0.0" >/dev/null
-probe_ref=$(docker inspect --format '{{index .RepoDigests 0}}' "$reg_host/alterme-probe:1.0.0")
-
-docker build -f "$ctx_dir/tools/acceptance/probe/Dockerfile" \
-  --build-arg MANIFEST=manifest-probe-net.yaml \
-  --build-arg REGISTRY="$reg_host" \
-  -t "$reg_host/alterme-probe-net:1.0.0" "$ctx_dir" >/dev/null
-docker push "$reg_host/alterme-probe-net:1.0.0" >/dev/null
-probe_net_ref=$(docker inspect --format '{{index .RepoDigests 0}}' "$reg_host/alterme-probe-net:1.0.0")
-
-sed "s|127.0.0.1:5000|$reg_host|g" "$here/acceptance/probe/manifest-probe.yaml" > "$tmpdir/manifest-probe.yaml"
-sed "s|127.0.0.1:5000|$reg_host|g" "$here/acceptance/probe/manifest-probe-net.yaml" > "$tmpdir/manifest-probe-net.yaml"
-
-uv --project "$root/sdk/python" run python "$here/catalog.py" \
-  --out "$tmpdir/index.json" \
-  --entry "$tmpdir/manifest-probe.yaml=$probe_ref" \
-  --entry "$tmpdir/manifest-probe-net.yaml=$probe_net_ref"
+sh "$here/acceptance/build-catalog.sh" "$reg_host" "$tmpdir/index.json" --with-probes
 
 # 3. Seed catalog index into core volume and start installation.
 docker volume create --label "alterme.install=$i" "$i-core" >/dev/null
@@ -195,6 +174,7 @@ check_passes_in_probe() {
   docker exec -i "$i-mod-probe-a" python3 - <<'PY'
 import asyncio, json, nats
 from alterme import envelope, instance
+from alterme.proof import sign_request
 
 async def main():
     inst = instance.load()
@@ -214,7 +194,10 @@ async def main():
             name, ver = iface.rsplit(".", 1)
             subj = f"rpc.{name}.{ver}.{method}" + (f".{target}" if target else "")
             hdrs = envelope.build(instance=inst.name, type=f"{name}.{method}.{ver}", pass_token=pass_tok)
-            rep = await nc.request(subj, json.dumps(body).encode(), headers=hdrs, timeout=timeout)
+            data = envelope.encode_body(body)
+            if pass_tok:
+                hdrs["ce-altersig"] = sign_request(inst.creds.read_bytes().strip(), subj, hdrs, data)
+            rep = await nc.request(subj, data, headers=hdrs, timeout=timeout)
             return rep.headers.get("alter-status"), json.loads(rep.data)
 
         st, res = await call("gate.v1", "pass.issue", {"place": "pl_test", "member": "m_bob"})
@@ -291,6 +274,7 @@ rot_code=$(gate_post POST '{"urgent":true}' /api/keys/rotate -o /dev/null -w '%{
 docker exec -i "$i-mod-probe-a" python3 - "$saved_pass" <<'PY' || fail "old pass was not rejected after urgent rotation"
 import asyncio, json, sys, time, nats
 from alterme import envelope, instance
+from alterme.proof import sign_request
 
 tok = sys.argv[1]
 
@@ -301,7 +285,9 @@ async def main():
         deadline = time.monotonic() + 70
         while time.monotonic() < deadline:
             hdrs = envelope.build(instance=inst.name, type="probe.secret.v1", pass_token=tok)
-            rep = await nc.request("rpc.probe.v1.secret.probe-b", b"{}", headers=hdrs, timeout=4)
+            subject = "rpc.probe.v1.secret.probe-b"
+            hdrs["ce-altersig"] = sign_request(inst.creds.read_bytes().strip(), subject, hdrs, b"{}")
+            rep = await nc.request(subject, b"{}", headers=hdrs, timeout=4)
             if rep.headers.get("alter-status") == "denied":
                 return
             await asyncio.sleep(5)
@@ -312,6 +298,15 @@ async def main():
 asyncio.run(main())
 PY
 
+delete_instance() {
+  del_code=$(curl -ks -b "$jar" -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -X DELETE -d "{\"confirm\":\"$1\"}" "$base/api/instances/$1")
+  [ "$del_code" = 204 ] || fail "delete $1: HTTP $del_code"
+}
+
+# The demo depends on probe-a for real SDK calls and probe-b for the test places.
+# shellcheck source=tools/acceptance/demo.sh
+. "$here/acceptance/demo.sh"
+
 # 6. Stop, start, logs, delete.
 curl -ksf -b "$jar" -X POST "$base/api/instances/probe-a/stop" >/dev/null
 wait_for 30 sh -c "curl -ksf -b '$jar' '$base/api/instances/probe-a' | grep -q '\"state\":\"stopped\"'" || fail "probe-a did not stop"
@@ -319,10 +314,8 @@ curl -ksf -b "$jar" -X POST "$base/api/instances/probe-a/start" >/dev/null
 wait_for 30 sh -c "curl -ksf -b '$jar' '$base/api/instances/probe-a' | grep -q '\"state\":\"running\"'" || fail "probe-a did not start"
 api "/api/instances/probe-a/logs?tail=50" | grep -q '"logs"' || fail "logs missing"
 
-for n in probe-a probe-b; do
-  del_code=$(curl -ks -b "$jar" -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -X DELETE -d "{\"confirm\":\"$n\"}" "$base/api/instances/$n")
-  [ "$del_code" = 204 ] || fail "delete $n: HTTP $del_code"
-done
+delete_instance probe-a
+delete_instance probe-b
 
 ! docker ps -a --format '{{.Names}}' | grep -q "^$i-mod-" || fail "module containers left after delete"
 ! docker volume ls -q --filter "label=alterme.install=$i" | grep -q "^$i-mod-" || fail "module volumes left after delete"

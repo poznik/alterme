@@ -1,0 +1,1 @@
+ALTER TABLE instances_cache ADD COLUMN nkey TEXT NOT NULL DEFAULT '';

@@ -24,6 +24,22 @@ const (
 	consumerMaxAckPen = 64
 )
 
+// A concurrent install can reload NATS permissions while JetStream is
+// provisioning this instance. Retry the idempotent checks only during that gap.
+func (m *Manager) provisionBus(ctx context.Context, name string, mod *manifest.Manifest) error {
+	for delay := 50 * time.Millisecond; ; delay *= 2 {
+		err := m.ensureBus(ctx, name, mod)
+		if !errors.Is(err, nats.ErrNoResponders) || delay > 200*time.Millisecond {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
 func ensureInstanceBus(ctx context.Context, nc *nats.Conn, instance string, m *manifest.Manifest) error {
 	js, err := nc.JetStream(nats.Context(ctx))
 	if err != nil {

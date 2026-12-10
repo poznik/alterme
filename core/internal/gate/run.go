@@ -19,8 +19,9 @@ import (
 )
 
 type runtimeConfig struct {
-	NATSURL string `json:"nats_url"`
-	Listen  string `json:"listen"`
+	NATSURL  string `json:"nats_url"`
+	Listen   string `json:"listen"`
+	CoreNKey string `json:"core_nkey"`
 }
 
 // Run starts the gatekeeper daemon: opens /data/gate.db, connects to NATS as
@@ -69,6 +70,10 @@ func Run(ctx context.Context, dataDir, runDir string, web fs.FS, logger *slog.Lo
 	}
 
 	svc := NewService(st, nil, logger, time.Now)
+	svc.corePublicKey, err = publicUserKey(cfg.CoreNKey)
+	if err != nil {
+		return fmt.Errorf("gate.json: core_nkey: %w", err)
+	}
 
 	nc, err := nats.Connect(
 		cfg.NATSURL,

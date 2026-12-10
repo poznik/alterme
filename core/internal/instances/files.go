@@ -34,6 +34,7 @@ func WriteFiles(
 	seed, configJSON []byte,
 	secrets map[string][]byte,
 	pgHost, dbName string, dbPass []byte,
+	proxyKey []byte,
 ) error {
 	if root == "" {
 		return nil
@@ -70,6 +71,13 @@ func WriteFiles(
 	}
 	if err := WriteSecretsFiles(root, name, secrets); err != nil {
 		return err
+	}
+	if len(proxyKey) > 0 {
+		// The core and module can have different UIDs. The volume subpath
+		// confines this read-only file to the core and its own module.
+		if err := writeReadOnly(filepath.Join(dir, "proxy.key"), proxyKey); err != nil {
+			return err
+		}
 	}
 	if dbName != "" {
 		dbBody, err := json.Marshal(dbFile{

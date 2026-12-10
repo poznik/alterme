@@ -84,17 +84,18 @@ type Instance struct {
 	RightsSHA256 string
 	ConsentedAt  time.Time
 	DBPassword   []byte
+	ProxyKey     []byte `json:"-"`
 	CreatedAt    time.Time
 }
 
 const instanceCols = `name, module, version, manifest, phase, desired, config, rights_sha256,
-	consented_at, db_password, created_at`
+	consented_at, db_password, proxy_key, created_at`
 
 func scanInstance(row scanner) (Instance, error) {
 	var in Instance
 	var consented, created int64
 	err := row.Scan(&in.Name, &in.Module, &in.Version, &in.Manifest, &in.Phase, &in.Desired, &in.Config,
-		&in.RightsSHA256, &consented, &in.DBPassword, &created)
+		&in.RightsSHA256, &consented, &in.DBPassword, &in.ProxyKey, &created)
 	in.ConsentedAt, in.CreatedAt = fromUnix(consented), fromUnix(created)
 	return in, err
 }
@@ -116,9 +117,9 @@ func (s *Store) AddInstance(ctx context.Context, in Instance, secrets map[string
 	if n > 0 {
 		return ErrExists
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO instances (`+instanceCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err = tx.ExecContext(ctx, `INSERT INTO instances (`+instanceCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		in.Name, in.Module, in.Version, in.Manifest, in.Phase, in.Desired, in.Config, in.RightsSHA256,
-		unix(in.ConsentedAt), in.DBPassword, unix(in.CreatedAt))
+		unix(in.ConsentedAt), in.DBPassword, in.ProxyKey, unix(in.CreatedAt))
 	if err != nil {
 		return fmt.Errorf("store: add instance: %w", err)
 	}
@@ -194,6 +195,20 @@ func (s *Store) SetInstanceConfig(ctx context.Context, name string, config []byt
 // SetInstanceDBPassword keeps the password of the instance's database role.
 func (s *Store) SetInstanceDBPassword(ctx context.Context, name string, pw []byte) error {
 	return s.updateInstance(ctx, name, "db_password = ?", pw)
+}
+
+// EnsureInstanceProxyKey initializes the key of a pre-existing UI instance once.
+func (s *Store) EnsureInstanceProxyKey(ctx context.Context, name string, key []byte) ([]byte, error) {
+	var stored []byte
+	err := s.db.QueryRowContext(ctx, `UPDATE instances SET proxy_key = coalesce(proxy_key, ?)
+		WHERE name = ? RETURNING proxy_key`, key, name).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: initialize instance proxy key: %w", err)
+	}
+	return stored, nil
 }
 
 // DeleteInstance removes an instance, its secrets and its bus user.

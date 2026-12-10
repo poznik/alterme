@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+
+	"github.com/nats-io/nkeys"
 )
 
 const (
@@ -15,24 +17,78 @@ const (
 
 // PassClaims are the claims encoded in a signed AlterMe pass JWT.
 type PassClaims struct {
-	Iss    string   `json:"iss"`
-	Aud    string   `json:"aud"`
-	JTI    string   `json:"jti"`
-	IAT    int64    `json:"iat"`
-	EXP    int64    `json:"exp"`
-	Kind   string   `json:"kind"`
-	Sub    string   `json:"sub"`
-	Place  *string  `json:"place,omitempty"`
-	Bearer string   `json:"bearer"`
-	Read   []string `json:"read"`
-	Write  []string `json:"write"`
-	Acts   []string `json:"acts"`
+	Iss    string            `json:"iss"`
+	Aud    string            `json:"aud"`
+	JTI    string            `json:"jti"`
+	IAT    int64             `json:"iat"`
+	EXP    int64             `json:"exp"`
+	Kind   string            `json:"kind"`
+	Sub    string            `json:"sub"`
+	Place  *string           `json:"place,omitempty"`
+	Bearer string            `json:"bearer"`
+	CNF    *PassConfirmation `json:"cnf,omitempty"`
+	Read   []string          `json:"read"`
+	Write  []string          `json:"write"`
+	Acts   []string          `json:"acts"`
+}
+
+// PassConfirmation binds a member or service pass to the caller's public NKey.
+type PassConfirmation struct {
+	JWK PassJWK `json:"jwk"`
+}
+
+// PassJWK is the public Ed25519 key embedded in cnf.jwk.
+type PassJWK struct {
+	Kty string `json:"kty"`
+	Crv string `json:"crv"`
+	X   string `json:"x"`
+}
+
+func publicUserKey(nkey string) ([]byte, error) {
+	if len(nkey) != 56 {
+		return nil, fmt.Errorf("gate: invalid public user NKey")
+	}
+	raw, err := nkeys.Decode(nkeys.PrefixByteUser, []byte(nkey))
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("gate: invalid public user NKey")
+	}
+	canonical, err := nkeys.Encode(nkeys.PrefixByteUser, raw)
+	if err != nil || string(canonical) != nkey {
+		return nil, fmt.Errorf("gate: invalid public user NKey")
+	}
+	return raw, nil
+}
+
+func passConfirmation(nkey string) (*PassConfirmation, error) {
+	raw, err := publicUserKey(nkey)
+	if err != nil {
+		return nil, err
+	}
+	return &PassConfirmation{
+		JWK: PassJWK{Kty: "OKP", Crv: "Ed25519", X: base64.RawURLEncoding.EncodeToString(raw)},
+	}, nil
 }
 
 // SignPass signs claims with the Ed25519 seed and kid as an EdDSA JWT.
 func SignPass(seed []byte, kid string, c PassClaims) (string, error) {
 	if len(seed) != ed25519.SeedSize {
 		return "", fmt.Errorf("gate: bad seed length %d", len(seed))
+	}
+	switch c.Kind {
+	case "member", "service":
+		if c.CNF == nil || c.CNF.JWK.Kty != "OKP" || c.CNF.JWK.Crv != "Ed25519" {
+			return "", fmt.Errorf("gate: pass requires a public Ed25519 confirmation key")
+		}
+		raw, err := base64.RawURLEncoding.Strict().DecodeString(c.CNF.JWK.X)
+		if err != nil || len(raw) != ed25519.PublicKeySize || base64.RawURLEncoding.EncodeToString(raw) != c.CNF.JWK.X {
+			return "", fmt.Errorf("gate: invalid Ed25519 confirmation key")
+		}
+	case "canary":
+		if c.CNF != nil {
+			return "", fmt.Errorf("gate: a canary pass has no confirmation key")
+		}
+	default:
+		return "", fmt.Errorf("gate: unknown pass kind")
 	}
 	if c.Iss == "" {
 		c.Iss = PassIssuer

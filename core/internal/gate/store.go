@@ -136,6 +136,7 @@ type InstanceInfo struct {
 	IsChannel  bool      `json:"is_channel"`
 	Acts       []string  `json:"acts"`
 	Running    bool      `json:"running"`
+	NKey       string    `json:"nkey,omitempty"`
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
@@ -1063,6 +1064,11 @@ func (s *Store) SyncInstances(ctx context.Context, list []InstanceInfo, now time
 	}
 	active := make(map[string]bool, len(list))
 	for _, inst := range list {
+		if inst.NKey != "" {
+			if _, err := publicUserKey(inst.NKey); err != nil {
+				return fmt.Errorf("%w: некорректный публичный NKey экземпляра", ErrBadInput)
+			}
+		}
 		active[inst.Name] = true
 		owner, ch, run := 0, 0, 0
 		if inst.DataOwner {
@@ -1079,9 +1085,9 @@ func (s *Store) SyncInstances(ctx context.Context, list []InstanceInfo, now time
 			access = "none"
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO instances_cache (name, data_access, data_owner, is_channel, acts, running, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			inst.Name, access, owner, ch, encodeStringList(normalizeList(inst.Acts)), run, now.Unix()); err != nil {
+			`INSERT INTO instances_cache (name, data_access, data_owner, is_channel, acts, running, updated_at, nkey)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			inst.Name, access, owner, ch, encodeStringList(normalizeList(inst.Acts)), run, now.Unix(), inst.NKey); err != nil {
 			return err
 		}
 	}
@@ -1165,7 +1171,7 @@ func pruneByInstanceTx(ctx context.Context, tx *sql.Tx, table, col string, activ
 // Instances returns all cached module instances.
 func (s *Store) Instances(ctx context.Context) ([]InstanceInfo, error) {
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT name, data_access, data_owner, is_channel, acts, running, updated_at FROM instances_cache ORDER BY name")
+		"SELECT name, data_access, data_owner, is_channel, acts, running, updated_at, nkey FROM instances_cache ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
@@ -1176,7 +1182,7 @@ func (s *Store) Instances(ctx context.Context) ([]InstanceInfo, error) {
 		var owner, ch, run int
 		var actsRaw string
 		var updated int64
-		if err := rows.Scan(&in.Name, &in.DataAccess, &owner, &ch, &actsRaw, &run, &updated); err != nil {
+		if err := rows.Scan(&in.Name, &in.DataAccess, &owner, &ch, &actsRaw, &run, &updated, &in.NKey); err != nil {
 			return nil, err
 		}
 		in.DataOwner = owner == 1
@@ -1196,8 +1202,8 @@ func (s *Store) Instance(ctx context.Context, name string) (InstanceInfo, error)
 	var actsRaw string
 	var updated int64
 	err := s.db.QueryRowContext(ctx,
-		"SELECT name, data_access, data_owner, is_channel, acts, running, updated_at FROM instances_cache WHERE name = ?", name,
-	).Scan(&in.Name, &in.DataAccess, &owner, &ch, &actsRaw, &run, &updated)
+		"SELECT name, data_access, data_owner, is_channel, acts, running, updated_at, nkey FROM instances_cache WHERE name = ?", name,
+	).Scan(&in.Name, &in.DataAccess, &owner, &ch, &actsRaw, &run, &updated, &in.NKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return InstanceInfo{}, ErrNotFound
 	}

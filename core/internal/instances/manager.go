@@ -76,6 +76,7 @@ type Store interface {
 	SetInstanceDesired(ctx context.Context, name, desired string) error
 	SetInstanceConfig(ctx context.Context, name string, config []byte) error
 	SetInstanceDBPassword(ctx context.Context, name string, pw []byte) error
+	EnsureInstanceProxyKey(ctx context.Context, name string, key []byte) ([]byte, error)
 	DeleteInstance(ctx context.Context, name, natsUser string) error
 	InstanceSecrets(ctx context.Context, name string) (map[string][]byte, error)
 	PutInstanceSecrets(ctx context.Context, name string, secrets map[string][]byte, now time.Time) error
@@ -159,14 +160,15 @@ type SecretState struct {
 // Detail is the full state of one instance in GET /api/instances/{name}.
 type Detail struct {
 	Summary
-	DataAccess     string          `json:"data_access"`
-	ServiceSpheres []string        `json:"service_spheres,omitempty"`
-	Places         []PlaceUsage    `json:"places,omitempty"`
-	Checks         []Check         `json:"checks"`
-	Config         map[string]any  `json:"config"`
-	ConfigSchema   any             `json:"config_schema,omitempty"`
-	Secrets        []SecretState   `json:"secrets"`
-	Rights         []manifest.Line `json:"rights"`
+	DataAccess     string            `json:"data_access"`
+	ServiceSpheres []string          `json:"service_spheres,omitempty"`
+	Places         []PlaceUsage      `json:"places,omitempty"`
+	Checks         []Check           `json:"checks"`
+	Config         map[string]any    `json:"config"`
+	ConfigSchema   any               `json:"config_schema,omitempty"`
+	Secrets        []SecretState     `json:"secrets"`
+	Rights         []manifest.Line   `json:"rights"`
+	UIPages        []manifest.UIPage `json:"ui_pages,omitempty"`
 }
 
 type pulseState struct {
@@ -386,7 +388,9 @@ func (m *Manager) recover(ctx context.Context) {
 				m.logger.Warn("corrupt stored manifest", "instance", r.Name, "err", perr)
 				continue
 			}
-			_ = m.restoreFiles(ctx, r, man)
+			if err := m.restoreFiles(ctx, r, man); err != nil {
+				m.logger.Warn("restore runtime files", "instance", r.Name, "err", err)
+			}
 		}
 	}
 }
@@ -487,7 +491,14 @@ func (m *Manager) restoreFiles(ctx context.Context, r store.Instance, man *manif
 	if m.bus != nil {
 		natsURL = m.bus.URL()
 	}
-	return WriteFiles(m.instancesDir, r.Name, natsURL, u.Seed, r.Config, secrets, m.pgHost(), dbName, r.DBPassword)
+	if man.UI != nil && len(r.ProxyKey) == 0 {
+		key, err := m.store.EnsureInstanceProxyKey(ctx, r.Name, newProxyKey())
+		if err != nil {
+			return err
+		}
+		r.ProxyKey = key
+	}
+	return WriteFiles(m.instancesDir, r.Name, natsURL, u.Seed, r.Config, secrets, m.pgHost(), dbName, r.DBPassword, r.ProxyKey)
 }
 
 func (m *Manager) ensureHealthSub(sub *nats.Subscription) *nats.Subscription {
@@ -693,6 +704,9 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (Summary, err
 		DBPassword:   dbPass,
 		CreatedAt:    now,
 	}
+	if mod.UI != nil {
+		in.ProxyKey = newProxyKey()
+	}
 	if err := m.store.AddInstance(ctx, in, secBytes); err != nil {
 		if errors.Is(err, store.ErrExists) {
 			return Summary{}, ErrNameTaken
@@ -709,7 +723,7 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (Summary, err
 		defer m.wg.Done()
 		ictx, cancel := context.WithTimeout(bg, installTimeout)
 		defer cancel()
-		m.installAsync(ictx, req.Name, mod, cfgBytes, secBytes, dbPass, serviceSpheres)
+		m.installAsync(ictx, in, mod, secBytes, serviceSpheres)
 	}()
 
 	return Summary{
@@ -751,7 +765,8 @@ func validateInstallSecrets(defs []manifest.Secret, input map[string]string) (ma
 	return out, nil
 }
 
-func (m *Manager) installAsync(ctx context.Context, name string, mod *manifest.Manifest, cfgBytes []byte, secBytes map[string][]byte, dbPass []byte, serviceSpheres []string) {
+func (m *Manager) installAsync(ctx context.Context, in store.Instance, mod *manifest.Manifest, secBytes map[string][]byte, serviceSpheres []string) {
+	name := in.Name
 	lock := m.lockFor(name)
 	lock.Lock()
 	defer lock.Unlock()
@@ -795,7 +810,7 @@ func (m *Manager) installAsync(ctx context.Context, name string, mod *manifest.M
 		fail("права шины", err)
 		return
 	}
-	if err := m.ensureBus(ctx, name, mod); err != nil {
+	if err := m.provisionBus(ctx, name, mod); err != nil {
 		fail("потоки и бакет", err)
 		return
 	}
@@ -803,7 +818,7 @@ func (m *Manager) installAsync(ctx context.Context, name string, mod *manifest.M
 	dbName := ""
 	if mod.Storage.Database {
 		dbName = DBName(name)
-		if err := ensureDatabase(ctx, m.pg, name, string(dbPass)); err != nil {
+		if err := ensureDatabase(ctx, m.pg, name, string(in.DBPassword)); err != nil {
 			fail("база данных", err)
 			return
 		}
@@ -821,7 +836,7 @@ func (m *Manager) installAsync(ctx context.Context, name string, mod *manifest.M
 		}
 	}
 
-	if err := WriteFiles(m.instancesDir, name, m.bus.URL(), u.Seed, cfgBytes, secBytes, m.pgHost(), dbName, dbPass); err != nil {
+	if err := WriteFiles(m.instancesDir, name, m.bus.URL(), u.Seed, in.Config, secBytes, m.pgHost(), dbName, in.DBPassword, in.ProxyKey); err != nil {
 		fail("файлы", err)
 		return
 	}
@@ -999,6 +1014,7 @@ func (m *Manager) Get(ctx context.Context, name string) (Detail, error) {
 		ConfigSchema:   man.Config,
 		Secrets:        secStates,
 		Rights:         manifest.Consent(man),
+		UIPages:        publicUIPages(r, man, sum.State),
 	}, nil
 }
 

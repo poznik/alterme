@@ -8,5 +8,6 @@
   "content-type": "application/json",
   "ce-alterspheres": "work",
   "ce-alterpass": "header.payload.signature",
+  "ce-altersig": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
   "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-b7ad6b7169203331-01"
 }

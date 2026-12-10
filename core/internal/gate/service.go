@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,10 +63,11 @@ type StatusSummary struct {
 
 // Service implements gatekeeper rules, key management, audit logging and canaries.
 type Service struct {
-	store  *Store
-	nc     *nats.Conn
-	now    func() time.Time
-	logger *slog.Logger
+	corePublicKey ed25519.PublicKey
+	store         *Store
+	nc            *nats.Conn
+	now           func() time.Time
+	logger        *slog.Logger
 
 	mu     sync.Mutex
 	canary CanarySummary
@@ -135,6 +137,10 @@ func (s *Service) IssuePass(ctx context.Context, source, placeID, memberID strin
 	if inst.DataAccess != "pass" {
 		return deny("экземпляр не имеет data.access=pass")
 	}
+	cnf, err := passConfirmation(inst.NKey)
+	if err != nil {
+		return deny("нет публичного ключа экземпляра")
+	}
 
 	place, err := s.store.Place(ctx, placeID)
 	if err != nil {
@@ -156,7 +162,10 @@ func (s *Service) IssuePass(ctx context.Context, source, placeID, memberID strin
 	write := intersect(place.Write, author.Write)
 	acts := normalizeList(author.Acts)
 
-	return s.signAndAudit(ctx, "member", source, memberID, &placeID, read, write, acts, PassTTL)
+	return s.signAndAudit(ctx, PassClaims{
+		Kind: "member", Bearer: source, Sub: memberID, Place: &placeID, CNF: cnf,
+		Read: read, Write: write, Acts: acts,
+	})
 }
 
 // IssueServicePass evaluates pass.service rules and signs a service pass JWT.
@@ -173,6 +182,10 @@ func (s *Service) IssueServicePass(ctx context.Context, source string) (IssueRes
 	if inst.DataAccess != "service" {
 		return deny("экземпляр не имеет data.access=service")
 	}
+	cnf, err := passConfirmation(inst.NKey)
+	if err != nil {
+		return deny("нет публичного ключа экземпляра")
+	}
 	spheres, err := s.store.ServiceSpheres(ctx, source)
 	if err != nil {
 		return IssueResult{}, err
@@ -183,12 +196,17 @@ func (s *Service) IssueServicePass(ctx context.Context, source string) (IssueRes
 
 	read := normalizeList(spheres)
 	write := append([]string(nil), read...)
-	return s.signAndAudit(ctx, "service", source, source, nil, read, write, []string{}, PassTTL)
+	return s.signAndAudit(ctx, PassClaims{
+		Kind: "service", Bearer: source, Sub: source, CNF: cnf,
+		Read: read, Write: write, Acts: []string{},
+	})
 }
 
 // IssueCanaryPass issues a canary pass for a single sphere.
 func (s *Service) IssueCanaryPass(ctx context.Context, sphere string, ttl time.Duration) (string, string, error) {
-	res, jti, err := s.signPass(ctx, "canary", "gate", "gate", nil, []string{sphere}, []string{}, []string{}, ttl)
+	res, jti, err := s.signPass(ctx, PassClaims{
+		Kind: "canary", Bearer: "gate", Sub: "gate", Read: []string{sphere},
+	}, ttl)
 	if err != nil {
 		return "", "", err
 	}
@@ -240,78 +258,55 @@ func (s *Service) Status(ctx context.Context) (StatusSummary, error) {
 	}, nil
 }
 
-func (s *Service) signAndAudit(
-	ctx context.Context,
-	kind, source, sub string,
-	place *string,
-	read, write, acts []string,
-	ttl time.Duration,
-) (IssueResult, error) {
-	res, jti, err := s.signPass(ctx, kind, source, sub, place, read, write, acts, ttl)
+func (s *Service) signAndAudit(ctx context.Context, claims PassClaims) (IssueResult, error) {
+	res, jti, err := s.signPass(ctx, claims, PassTTL)
 	if err != nil {
 		return IssueResult{}, err
 	}
 	placeVal := ""
 	memberVal := ""
-	if place != nil {
-		placeVal = *place
-		memberVal = sub
+	if claims.Place != nil {
+		placeVal = *claims.Place
+		memberVal = claims.Sub
 	}
 	if err := s.store.AddPassLog(ctx, PassLogEntry{
 		At:     s.now().UTC(),
-		Kind:   kind,
-		Source: source,
+		Kind:   claims.Kind,
+		Source: claims.Bearer,
 		Member: memberVal,
 		Place:  placeVal,
 		Result: "issued",
 		JTI:    jti,
-		Read:   read,
-		Write:  write,
-		Acts:   acts,
+		Read:   claims.Read,
+		Write:  claims.Write,
+		Acts:   claims.Acts,
 	}); err != nil {
 		s.logger.Warn("save pass log", "err", err)
 	}
-	s.publishAudit(ctx, kind, source, sub, placeVal, jti, read, write, acts)
+	s.publishAudit(ctx, claims.Kind, claims.Bearer, claims.Sub, placeVal, jti, claims.Read, claims.Write, claims.Acts)
 	return res, nil
 }
 
-func (s *Service) signPass(
-	ctx context.Context,
-	kind, source, sub string,
-	place *string,
-	read, write, acts []string,
-	ttl time.Duration,
-) (IssueResult, string, error) {
+func (s *Service) signPass(ctx context.Context, claims PassClaims, ttl time.Duration) (IssueResult, string, error) {
 	key, err := s.store.SigningKey(ctx)
 	if err != nil {
 		return IssueResult{}, "", err
 	}
 	now := s.now().UTC()
-	jti := NewULID(now)
-	iat := now.Unix()
-	exp := now.Add(ttl).Unix()
-	tok, err := SignPass(key.PrivateKey, key.KID, PassClaims{
-		JTI:    jti,
-		IAT:    iat,
-		EXP:    exp,
-		Kind:   kind,
-		Sub:    sub,
-		Place:  place,
-		Bearer: source,
-		Read:   read,
-		Write:  write,
-		Acts:   acts,
-	})
+	claims.JTI = NewULID(now)
+	claims.IAT = now.Unix()
+	claims.EXP = now.Add(ttl).Unix()
+	tok, err := SignPass(key.PrivateKey, key.KID, claims)
 	if err != nil {
 		return IssueResult{}, "", err
 	}
 	return IssueResult{
 		Pass:  tok,
-		Exp:   exp,
-		Read:  read,
-		Write: write,
-		Acts:  acts,
-	}, jti, nil
+		Exp:   claims.EXP,
+		Read:  claims.Read,
+		Write: claims.Write,
+		Acts:  claims.Acts,
+	}, claims.JTI, nil
 }
 
 func (s *Service) logDenied(ctx context.Context, kind, source, member, place, reason string) {

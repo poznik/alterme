@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"path/filepath"
@@ -40,6 +41,44 @@ func TestMigrateEmptyAndReopen(t *testing.T) {
 	defer func() { _ = again.Close() }()
 	if v, _ := again.version(ctx); v != len(want) {
 		t.Fatalf("version after reopen = %d", v)
+	}
+}
+
+func TestMigrateExistingUIInstanceProxyKey(t *testing.T) {
+	ctx := context.Background()
+	s, path := openTemp(t)
+	if _, err := s.db.ExecContext(ctx, `
+		ALTER TABLE instances DROP COLUMN proxy_key;
+		PRAGMA user_version = 3;
+		INSERT INTO instances (name, module, version, manifest, phase, desired, config, rights_sha256, consented_at, created_at)
+		VALUES ('demo', 'demo', '1.0.0', x'7b7d', 'ready', 'running', x'7b7d', '', 0, 0)
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = again.Close() }()
+
+	in, err := again.Instance(ctx, "demo")
+	if err != nil || len(in.ProxyKey) != 0 {
+		t.Fatalf("existing instance after migration: %v", err)
+	}
+	if _, err := again.EnsureInstanceProxyKey(ctx, in.Name, []byte{1, 2, 3}); err == nil {
+		t.Fatal("stored a malformed proxy key")
+	}
+	want := make([]byte, 32)
+	got, err := again.EnsureInstanceProxyKey(ctx, in.Name, want)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("initialize key for existing instance: %v", err)
+	}
+	in, err = again.Instance(ctx, "demo")
+	if err != nil || !bytes.Equal(in.ProxyKey, want) {
+		t.Fatalf("load initialized proxy key: %v", err)
 	}
 }
 

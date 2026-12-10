@@ -1,6 +1,7 @@
 package system
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 
+	"github.com/poznik/alterme/core/internal/natsconf"
 	"github.com/poznik/alterme/core/internal/store"
 )
 
@@ -91,14 +93,23 @@ func TestGatePrepareAndSpec(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cfg struct {
-		NATSURL string `json:"nats_url"`
-		Listen  string `json:"listen"`
+		NATSURL  string `json:"nats_url"`
+		Listen   string `json:"listen"`
+		CoreNKey string `json:"core_nkey"`
 	}
 	if err := json.Unmarshal(rawCfg, &cfg); err != nil {
 		t.Fatal(err)
 	}
 	if cfg.NATSURL != "nats://testinst-nats:4222" || cfg.Listen != ":8080" {
 		t.Fatalf("unexpected gate.json: %+v", cfg)
+	}
+	users, err := st.NATSUsers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core, ok := natsconf.User(users, natsconf.UserCore)
+	if !ok || cfg.CoreNKey != core.PublicKey || bytes.Contains(rawCfg, core.Seed) {
+		t.Fatal("gate config does not contain only the public core NKey")
 	}
 
 	key1, err := g.ProxyKey(ctx)

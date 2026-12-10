@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/poznik/alterme/main/contracts/audit/v1/release.schema.json",
+  "type": "object",
+  "required": [
+    "jti",
+    "method",
+    "released",
+    "denied"
+  ],
+  "properties": {
+    "jti": {"type": "string", "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$", "maxLength": 26},
+    "method": {"type": "string", "pattern": "^[a-z][a-z0-9-]*\\.v[1-9][0-9]*(\\.[a-z0-9-]+)+$"},
+    "released": {"type": "integer", "minimum": 0},
+    "denied": {"type": "integer", "minimum": 0}
+  },
+  "additionalProperties": false
+}

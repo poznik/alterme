@@ -42,8 +42,8 @@ jobs:
           {
             echo "core=$(match "$ci|^core/(cmd|internal)/|^core/go\.(mod|sum)$")"
             echo "web=$(match "$ci|^core/web/")"
-            echo "sdk=$(match "$ci|^sdk/|^contracts/|^tools/test-nats\.sh$|^core/internal/system/images\.go$")"
-            echo "image=$(match "$ci|^core/|^sdk/python/src/|^tools/(smoke-core|acceptance|dev-up|dev-down)\.sh$|^tools/catalog\.py$|^tools/acceptance/")"
+            echo "sdk=$(match "$ci|^sdk/|^contracts/|^modules/demo/|^tools/test-(nats|demo)\.sh$|^core/internal/system/images\.go$")"
+            echo "image=$(match "$ci|^core/|^sdk/python/src/|^contracts/|^modules/demo/|^tools/(smoke-core|acceptance|dev-up|dev-down)\.sh$|^tools/catalog\.py$|^tools/acceptance/")"
           } | tee -a "$GITHUB_OUTPUT"
 
   core:
@@ -111,6 +111,9 @@ jobs:
         env:
           ALTERME_REQUIRE_NATS: "1"
         run: uv run pytest
+      - name: demo (including migration on Postgres)
+        working-directory: .
+        run: sh tools/test-demo.sh
       - name: NATS log on failure
         if: failure()
         run: docker logs alterme-test-nats || true
