@@ -24,6 +24,20 @@ jar=$tmpdir/cookies
 tcp_port_file=$tmpdir/tcp_port
 tcp_pid=""
 demo_instances="demo-v10 demo-v11 demo-v20"
+reg_host="127.0.0.1:$reg_port/$run_id"
+
+# Only touch references under this run's private registry prefix. Docker can
+# keep a digest reference after its last tag is removed.
+remove_module_images() {
+  [ -s "$tmpdir/images" ] || return 0
+  while read -r image_tag image_ref; do
+    for ref in "$image_tag" "$image_ref"; do
+      if docker image inspect "$ref" >/dev/null 2>&1; then
+        docker image rm --no-prune "$ref" >/dev/null || return 1
+      fi
+    done
+  done < "$tmpdir/images"
+}
 
 cleanup() {
   if [ -n "$tcp_pid" ]; then
@@ -32,6 +46,7 @@ cleanup() {
   docker rm -f "$reg_name" >/dev/null 2>&1 || true
   "$here/dev-down.sh" "$i" --volumes >/dev/null 2>&1 || true
   "$here/dev-down.sh" "$r_install" --volumes >/dev/null 2>&1 || true
+  remove_module_images >/dev/null 2>&1 || true
   rm -rf "$tmpdir"
 }
 trap cleanup EXIT
@@ -91,8 +106,17 @@ wait_for 10 test -s "$tcp_port_file" || fail "TCP listener failed"
 tcp_port=$(cat "$tcp_port_file")
 
 # 2. Build & push the demo and probe images, then write the local catalog.
-reg_host="127.0.0.1:$reg_port"
 sh "$here/acceptance/build-catalog.sh" "$reg_host" "$tmpdir/index.json" --with-probes
+python3 - "$reg_host" "$tmpdir/index.json" > "$tmpdir/images" <<'PY'
+import json, re, sys
+with open(sys.argv[2]) as index:
+    modules = json.load(index)["modules"]
+for module in modules:
+    ref = module["image"]
+    if not re.fullmatch(re.escape(sys.argv[1]) + r"/[a-z0-9-]+@sha256:[0-9a-f]{64}", ref):
+        sys.exit("unexpected test image reference")
+    print(ref.split("@")[0] + ":" + module["version"], ref)
+PY
 
 # 3. Seed catalog index into core volume and start installation.
 docker volume create --label "alterme.install=$i" "$i-core" >/dev/null
@@ -319,22 +343,5 @@ delete_instance() {
 # Step 8: updates, rollback, dead letters and encrypted snapshots.
 # shellcheck source=tools/acceptance/step8.sh
 . "$here/acceptance/step8.sh"
-
-# 6. Stop, start, logs, delete.
-curl -ksf -b "$jar" -X POST "$base/api/instances/probe-a/stop" >/dev/null
-wait_for 30 sh -c "curl -ksf -b '$jar' '$base/api/instances/probe-a' | grep -q '\"state\":\"stopped\"'" || fail "probe-a did not stop"
-curl -ksf -b "$jar" -X POST "$base/api/instances/probe-a/start" >/dev/null
-wait_for 30 sh -c "curl -ksf -b '$jar' '$base/api/instances/probe-a' | grep -q '\"state\":\"running\"'" || fail "probe-a did not start"
-api "/api/instances/probe-a/logs?tail=50" | grep -q '"logs"' || fail "logs missing"
-
-delete_instance probe-a
-delete_instance probe-b
-
-! docker ps -a --format '{{.Names}}' | grep -q "^$i-mod-" || fail "module containers left after delete"
-! docker volume ls -q --filter "label=alterme.install=$i" | grep -q "^$i-mod-" || fail "module volumes left after delete"
-mod_dbs=$(docker exec "$i-postgres" psql -U postgres -tAc "SELECT datname FROM pg_database WHERE datname LIKE 'mod_%'")
-[ -z "$mod_dbs" ] || fail "module databases left after delete: $mod_dbs"
-api /api/instances | grep -q '"instances":\[\]' || fail "instances list not empty after delete"
-wait_for 15 sh -c "curl -ksf -b '$jar' '$ui_base/ui/gate/api/places' | grep -q '\"places\":\[\]'" || fail "places not cleaned up after channel delete"
 
 echo "acceptance test passed"

@@ -213,6 +213,7 @@ type Manager struct {
 
 	bgMu  sync.Mutex
 	bgCtx context.Context
+	pulls map[string]bool // image references being fetched after a restart
 	wg    sync.WaitGroup
 
 	opMu  sync.Mutex
@@ -255,6 +256,7 @@ func NewManager(cfg Config) *Manager {
 		logger:       cfg.Logger,
 		now:          cfg.Now,
 		bgCtx:        context.Background(),
+		pulls:        map[string]bool{},
 		locks:        map[string]*sync.Mutex{},
 		pulses:       map[string]*pulseState{},
 		started:      map[string]time.Time{},
@@ -392,7 +394,7 @@ func (m *Manager) Run(ctx context.Context) {
 	}
 }
 
-// Wait blocks until all background installations finish (used in tests).
+// Wait blocks until all background tasks finish (used in tests).
 func (m *Manager) Wait() { m.wg.Wait() }
 
 func (m *Manager) recover(ctx context.Context) {
@@ -486,6 +488,30 @@ func (m *Manager) ensureBusSynced(ctx context.Context, name string, man *manifes
 	return true
 }
 
+// The supervisor cannot create a module until we know the image user. Fetch
+// missing images off the health loop, then let the next tick read fresh state.
+func (m *Manager) pullMissingImage(ref string) {
+	m.bgMu.Lock()
+	defer m.bgMu.Unlock()
+	if m.pulls[ref] {
+		return
+	}
+	m.pulls[ref] = true
+	bg := m.bgCtx
+	m.wg.Go(func() {
+		defer func() {
+			m.bgMu.Lock()
+			delete(m.pulls, ref)
+			m.bgMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(bg, installTimeout)
+		defer cancel()
+		if err := m.sup.EnsureImage(ctx, ref); err != nil {
+			m.logger.Warn("fetch missing module image", "image", ref, "err", err)
+		}
+	})
+}
+
 func (m *Manager) ensureComponentRegistered(ctx context.Context, r store.Instance, man *manifest.Manifest) {
 	compName := componentName(r.Name)
 	if _, ok := m.sup.Status(compName); ok {
@@ -495,14 +521,23 @@ func (m *Manager) ensureComponentRegistered(ctx context.Context, r store.Instanc
 	uid := m.users[r.Name]
 	m.pulseMu.Unlock()
 	if uid == "" && m.docker != nil {
-		if raw, err := m.docker.ImageUser(ctx, man.Image); err == nil {
-			if parsed, perr := ParseUser(raw); perr == nil {
-				uid = parsed
-				m.pulseMu.Lock()
-				m.users[r.Name] = uid
-				m.pulseMu.Unlock()
-			}
+		raw, err := m.docker.ImageUser(ctx, man.Image)
+		if errors.Is(err, docker.ErrNotFound) {
+			m.pullMissingImage(man.Image)
+			return
 		}
+		if err != nil {
+			m.logger.Warn("inspect module image", "instance", r.Name, "err", err)
+			return
+		}
+		uid, err = ParseUser(raw)
+		if err != nil {
+			m.logger.Warn("invalid module image user", "instance", r.Name, "err", err)
+			return
+		}
+		m.pulseMu.Lock()
+		m.users[r.Name] = uid
+		m.pulseMu.Unlock()
 	}
 	if uid == "" {
 		return
@@ -1384,8 +1419,10 @@ func (m *Manager) setDesired(ctx context.Context, name, desired string) error {
 	if r.Op != "" {
 		return ErrBusy
 	}
-	if desired == store.DesiredRunning && !m.busReady(name) {
-		return ErrBusy
+	if desired == store.DesiredRunning {
+		if _, registered := m.sup.Status(componentName(name)); !registered || !m.busReady(name) {
+			return ErrBusy
+		}
 	}
 	if err := m.store.SetInstanceDesired(ctx, name, desired); err != nil {
 		return err

@@ -32,6 +32,8 @@ const testDigest = "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6
 type fakeDocker struct {
 	mu           sync.Mutex
 	images       map[string]string // ref -> user
+	remoteImages map[string]string
+	pulls        []string
 	files        map[string][]byte // ref -> manifest yaml
 	containers   map[string]container.CreateRequest
 	running      map[string]bool
@@ -72,8 +74,12 @@ func (f *fakeDocker) ImageExists(_ context.Context, ref string) (bool, error) {
 func (f *fakeDocker) ImagePull(_ context.Context, ref string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.pulls = append(f.pulls, ref)
 	if f.failStep == "pull" {
 		return errors.New("pull boom")
+	}
+	if user, ok := f.remoteImages[ref]; ok {
+		f.images[ref] = user
 	}
 	if _, ok := f.images[ref]; !ok {
 		return notFound()
@@ -458,9 +464,10 @@ secrets:
 	}
 }
 
-func TestRestoreWaitsForInstanceBus(t *testing.T) {
+func TestRestoreWaitsForInstanceBusAndImage(t *testing.T) {
 	ctx := t.Context()
-	mgr, _, bus, st, mod := setupManager(t, "many", "")
+	mgr, d, bus, st, mod := setupManager(t, "many", "")
+	delete(d.images, mod.Image)
 	raw, err := json.Marshal(mod.Raw)
 	if err != nil {
 		t.Fatal(err)
@@ -476,6 +483,7 @@ func TestRestoreWaitsForInstanceBus(t *testing.T) {
 	check := func(stage string, want bool) {
 		t.Helper()
 		mgr.syncReady(ctx)
+		mgr.Wait()
 		if _, ok := mgr.sup.Status(componentName("demo")); ok != want {
 			t.Errorf("%s: registered = %v, want %v", stage, ok, want)
 		}
@@ -497,10 +505,34 @@ func TestRestoreWaitsForInstanceBus(t *testing.T) {
 	bus.fail = true
 	check("permissions not applied", false)
 	bus.fail = false
-	check("bus ready", true)
+	check("image unavailable", false)
+	if err := mgr.StartInstance(ctx, "demo"); !errors.Is(err, ErrBusy) {
+		t.Errorf("manual start before image readiness: %v", err)
+	}
+	d.remoteImages = map[string]string{mod.Image: "10001:10001"}
+	check("registry available", false)
+	check("image ready", true)
 	check("next tick", true)
+	if !slices.Equal(d.pulls, []string{mod.Image, mod.Image}) {
+		t.Errorf("pulls = %v, want one failed pull and one retry by digest", d.pulls)
+	}
 	if bus.applies != 1 {
 		t.Fatalf("applied permissions %d times, want 1", bus.applies)
+	}
+}
+
+func TestRestoreSharesInFlightPull(t *testing.T) {
+	mgr, d, _, _, mod := setupManager(t, "many", "")
+	delete(d.images, mod.Image)
+	// Block Docker until both requests are queued. Leave the registry
+	// empty so a duplicate request cannot be hidden by a cache hit.
+	d.mu.Lock()
+	mgr.pullMissingImage(mod.Image)
+	mgr.pullMissingImage(mod.Image)
+	d.mu.Unlock()
+	mgr.Wait()
+	if !slices.Equal(d.pulls, []string{mod.Image}) {
+		t.Fatalf("pulls = %v, want one shared pull", d.pulls)
 	}
 }
 
