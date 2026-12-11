@@ -58,7 +58,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: core/go.mod
-          cache: false
+          cache: true
+          cache-dependency-path: core/go.sum
       - name: gofmt
         run: test -z "$(gofmt -l cmd internal)" || { gofmt -l cmd internal; exit 1; }
       - name: vet
@@ -119,16 +120,11 @@ jobs:
         run: docker logs alterme-test-nats || true
 
   image:
-    needs: [changes, core, web, sdk]
-    # Runs when the image inputs changed and nothing it needs failed; a skipped
-    # core, web or sdk job (unchanged) does not stop it.
-    if: >-
-      !cancelled() && needs.changes.outputs.image == 'true'
-      && !contains(needs.*.result, 'failure')
+    needs: [changes]
+    if: needs.changes.outputs.image == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -143,21 +139,32 @@ jobs:
           load: true
           tags: alterme-core:smoke
           cache-from: type=gha
-          cache-to: type=gha,mode=max
       - name: smoke test (amd64)
         run: tools/smoke-core.sh alterme-core:smoke --no-build
       - name: acceptance test (amd64)
         run: tools/acceptance.sh alterme-core:smoke --no-build
-      # Pushes to main: both architectures, published only after the smoke test.
+
+  # Pushes to main: both architectures, published only after all checks pass.
+  publish:
+    needs: [changes, core, web, sdk, image]
+    if: >-
+      !cancelled() && github.event_name == 'push'
+      && needs.changes.outputs.image == 'true'
+      && !contains(needs.*.result, 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
       - name: log in to ghcr.io
-        if: github.event_name == 'push'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: build for amd64 and arm64 and push
-        if: github.event_name == 'push'
         uses: docker/build-push-action@v6
         with:
           context: core
@@ -174,7 +181,7 @@ jobs:
   # was skipped as unchanged.
   ci-ok:
     if: always()
-    needs: [changes, core, web, sdk, image]
+    needs: [changes, core, web, sdk, image, publish]
     runs-on: ubuntu-latest
     steps:
       - name: all jobs passed or skipped

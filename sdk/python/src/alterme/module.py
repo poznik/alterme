@@ -141,7 +141,17 @@ class _Running:
 class Module:
     """A module: register handlers with the decorators, then ``run()``."""
 
-    def __init__(self, *, schemas_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        schemas_dir: Path | None = None,
+        key_refresh: float = 60.0,
+        health_every: float | None = None,
+    ) -> None:
+        if key_refresh <= 0:
+            raise ValueError("key_refresh must be positive")
+        if health_every is not None and health_every <= 0:
+            raise ValueError("health_every must be positive")
         self._rpc: dict[tuple[str, str], _Rpc] = {}
         self._events: dict[str, _EventHandler] = {}
         self._checks: dict[str, Callable[[], Awaitable[Any]]] = {}
@@ -158,11 +168,12 @@ class Module:
         self._running: _Running | None = None
         self._stopping = asyncio.Event()
         self._config_lock = asyncio.Lock()
+        self._health_every = health_every
         self.config: dict[str, Any] = {}
         self.files = Files(self)
         self.log = logging.getLogger("alterme.module")
         self.passes = PassVerifier(
-            KeyCache(self._fetch_gate_keys),
+            KeyCache(self._fetch_gate_keys, refresh=key_refresh),
             rpc_call=self._call_gate,
         )
 
@@ -730,7 +741,7 @@ class Module:
                 raise
             except Exception:
                 log.exception("health not sent")
-            await asyncio.sleep(HEALTH_EVERY)
+            await asyncio.sleep(HEALTH_EVERY if self._health_every is None else self._health_every)
 
     async def _on_config_changed(self, msg: Msg) -> None:
         async with self._config_lock:
