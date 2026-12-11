@@ -241,7 +241,7 @@ for s in $env_seqs; do
 done
 api /api/dead-letters | grep -q '"items":\[\]' || fail "dead-letters not empty after retry+discard: $(api /api/dead-letters)"
 
-# 3. Encrypted snapshot and clean restore into alterme-restore.
+# 3. Encrypted snapshot and clean restore into a separate installation.
 status=$(curl -ks -b "$jar" -o "$tmpdir/snap-start" -w '%{http_code}' -X POST "$base/api/snapshots")
 [ "$status" = 202 ] || fail "start snapshot: HTTP $status $(cat "$tmpdir/snap-start")"
 
@@ -277,16 +277,27 @@ with tarfile.open(sys.argv[1], "r:") as tf:
     assert "kdf" in meta and meta.get("public_key") and meta.get("age_recipient"), meta
 PY
 
-r_install=alterme-restore
 r_port=$((port + 10))
 r_ui_port=$((port + 11))
 r_base=https://localhost:$r_port
 r_ui_base=https://localhost:$r_ui_port
 r_jar=$tmpdir/restore-cookies
 
+# A valid snapshot must never replace an existing installation, even with
+# the correct password. Check the original container and authenticated state.
+original_core=$(docker inspect -f '{{.Id}}' "$i-core")
+if printf '%s\n' "another long passphrase here" | "$here/dev-restore.sh" "$tag" "$tmpdir/snap.tar" "$i" "$r_port" "$r_ui_port" >"$tmpdir/restore-busy.log" 2>&1; then
+  fail "dev-restore overwrote the source installation"
+fi
+grep -q 'Имя установки занято' "$tmpdir/restore-busy.log" || fail "unexpected occupied target error"
+[ "$(docker inspect -f '{{.Id}}' "$i-core")" = "$original_core" ] || fail "source core replaced"
+instance_version_ok demo-up 1.1.0 || fail "source session or demo lost after refused restore"
+
 if printf '%s\n' "wrong snapshot passphrase here" | "$here/dev-restore.sh" "$tag" "$tmpdir/snap.tar" "$r_install" "$r_port" "$r_ui_port" >"$tmpdir/restore-bad.log" 2>&1; then
   fail "dev-restore must fail with wrong password"
 fi
+grep -q 'неверный пароль снимков' "$tmpdir/restore-bad.log" || fail "unexpected wrong password error"
+"$here/dev-down.sh" "$r_install" --volumes >/dev/null || fail "tear down wrong password attempt"
 
 printf '%s\n' "another long passphrase here" | "$here/dev-restore.sh" "$tag" "$tmpdir/snap.tar" "$r_install" "$r_port" "$r_ui_port" >/dev/null \
   || fail "dev-restore with valid password failed"
@@ -311,6 +322,10 @@ wait_for 120 r_comp_ready gate || fail "restored Gate not healthy"
 wait_for 150 r_inst_ok probe-a || fail "restored probe-a not ok: $(r_api /api/instances/probe-a || true)"
 wait_for 150 r_inst_ok probe-b || fail "restored probe-b not ok: $(r_api /api/instances/probe-b || true)"
 wait_for 150 r_inst_ok demo-up || fail "restored demo-up not ok: $(r_api /api/instances/demo-up || true)"
+for restored_module in probe-a probe-b demo-up; do
+  [ "$(docker inspect -f '{{.RestartCount}}' "$r_install-mod-$restored_module")" = 0 ] \
+    || fail "restored $restored_module crashed during startup"
+done
 
 r_gate_api /api/spheres | grep -q '"id":"kids"' || fail "restored Gate missing sphere kids"
 r_gate_api /api/members | grep -q '"id":"m_alice"' || fail "restored Gate missing member m_alice"

@@ -18,7 +18,29 @@ test -f "$archive_abs" || { echo "archive not found: $archive" >&2; exit 1; }
 
 label() { echo "--label alterme.install=$i --label alterme.role=$1"; }
 
-"$here/dev-down.sh" "$i" --volumes >/dev/null 2>&1 || true
+# Refuse occupied targets before creating anything, even if the owner database
+# is missing. Check names too: Docker silently reuses pre-existing named volumes.
+case "$i" in
+  -*|*[!a-z0-9-]*) echo "Недопустимое имя установки: $i" >&2; exit 1 ;;
+esac
+[ "${#i}" -le 32 ] || { echo "Слишком длинное имя установки" >&2; exit 1; }
+containers=$(docker ps -a --format '{{.Names}} {{.Label "alterme.install"}}')
+volumes=$(docker volume ls --format '{{.Name}} {{.Label "alterme.install"}}')
+networks=$(docker network ls --format '{{.Name}} {{.Label "alterme.install"}}')
+while read -r name owner; do
+  case "$name" in
+    "$i"|"$i"-core|"$i"-proxy|"$i"-backups|"$i"-instances|"$i"-gate|"$i"-internet|\
+    "$i"-nats|"$i"-nats-conf|"$i"-postgres|"$i"-postgres-conf|"$i"-mod-*) ;;
+    *) [ "$owner" = "$i" ] || continue ;;
+  esac
+  echo "Имя установки занято: $i. Выберите новое имя." >&2
+  exit 1
+done <<EOF
+$containers
+$volumes
+$networks
+EOF
+
 for v in core proxy nats-conf postgres-conf instances backups; do
   docker volume create --label "alterme.install=$i" "$i-$v" >/dev/null
 done
@@ -49,4 +71,4 @@ docker run --rm -i $(label core) --read-only --tmpfs /tmp \
   $pw_mount \
   "$image" restore --install "$i" --file /restore/snapshot.tar $pw_flag
 
-exec "$here/dev-up.sh" "$image" "$i" "$port" "$ui_port"
+exec "$here/dev-up.sh" "$image" "$i" "$port" "$ui_port" --reuse-proxy

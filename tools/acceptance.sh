@@ -8,11 +8,13 @@ set -eu
 
 tag=${1:?image tag}
 build=${2:-}
-i=alterme-accept
+run_id=$(python3 -c 'import secrets; print(secrets.token_hex(6))')
+i=alterme-accept-$run_id
+r_install=alterme-restore-$run_id
 port=${ACCEPT_PORT:-8444}
 ui_port=${ACCEPT_UI_PORT:-$((port + 1))}
 reg_port=${ACCEPT_REGISTRY_PORT:-5050}
-reg_name=alterme-accept-reg
+reg_name=$i-reg
 base=https://localhost:$port
 ui_base=https://localhost:$ui_port
 here=$(cd "$(dirname "$0")" && pwd)
@@ -29,13 +31,10 @@ cleanup() {
   fi
   docker rm -f "$reg_name" >/dev/null 2>&1 || true
   "$here/dev-down.sh" "$i" --volumes >/dev/null 2>&1 || true
-  "$here/dev-down.sh" alterme-restore --volumes >/dev/null 2>&1 || true
+  "$here/dev-down.sh" "$r_install" --volumes >/dev/null 2>&1 || true
   rm -rf "$tmpdir"
 }
 trap cleanup EXIT
-docker rm -f "$reg_name" >/dev/null 2>&1 || true
-"$here/dev-down.sh" "$i" --volumes >/dev/null 2>&1 || true
-"$here/dev-down.sh" alterme-restore --volumes >/dev/null 2>&1 || true
 
 fail() {
   echo "FAIL: $*"
@@ -43,6 +42,11 @@ fail() {
   echo "--- gate log"; docker logs "$i-gate" 2>&1 | tail -30 || true
   echo "--- probe-a log"; docker logs "$i-mod-probe-a" 2>&1 | tail -30 || true
   echo "--- probe-b log"; docker logs "$i-mod-probe-b" 2>&1 | tail -30 || true
+  if docker container inspect "$r_install-core" >/dev/null 2>&1; then
+    for part in core mod-probe-a mod-probe-b mod-demo-up; do
+      echo "--- restored $part log"; docker logs "$r_install-$part" 2>&1 | tail -40 || true
+    done
+  fi
   for demo_log in $demo_instances; do
     echo "--- $demo_log log"; docker logs "$i-mod-$demo_log" 2>&1 | tail -30 || true
   done

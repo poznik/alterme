@@ -458,6 +458,52 @@ secrets:
 	}
 }
 
+func TestRestoreWaitsForInstanceBus(t *testing.T) {
+	ctx := t.Context()
+	mgr, _, bus, st, mod := setupManager(t, "many", "")
+	raw, err := json.Marshal(mod.Raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := st.AddInstance(ctx, store.Instance{
+		Name: "demo", Module: mod.ID, Version: mod.Version, Manifest: raw,
+		Phase: store.PhaseReady, Desired: store.DesiredRunning, Config: []byte("{}"),
+		RightsSHA256: "h", ConsentedAt: now, PendingRestored: true, CreatedAt: now,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check := func(stage string, want bool) {
+		t.Helper()
+		mgr.syncReady(ctx)
+		if _, ok := mgr.sup.Status(componentName("demo")); ok != want {
+			t.Errorf("%s: registered = %v, want %v", stage, ok, want)
+		}
+	}
+	check("missing user", false)
+	u, err := natsconf.NewUser(natsconf.ModuleUser("demo"), natsconf.AccountApp, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutNATSUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	mgr.ensureBus = func(context.Context, string, *manifest.Manifest) error { return nats.ErrDisconnected }
+	check("JetStream unavailable", false)
+	if err := mgr.StartInstance(ctx, "demo"); !errors.Is(err, ErrBusy) {
+		t.Errorf("manual start before bus readiness: %v", err)
+	}
+	mgr.ensureBus = func(context.Context, string, *manifest.Manifest) error { return nil }
+	bus.fail = true
+	check("permissions not applied", false)
+	bus.fail = false
+	check("bus ready", true)
+	check("next tick", true)
+	if bus.applies != 1 {
+		t.Fatalf("applied permissions %d times, want 1", bus.applies)
+	}
+}
+
 func TestProvisionBusDuringReload(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

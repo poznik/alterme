@@ -441,7 +441,11 @@ func (m *Manager) syncReady(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		m.ensureBusSynced(ctx, r.Name, man, users)
+		// A restored NATS volume starts empty. The SDK binds to existing
+		// consumers on startup and exits if any are still missing.
+		if !m.ensureBusSynced(ctx, r.Name, man, users) {
+			continue
+		}
 		m.ensureComponentRegistered(ctx, r, man)
 		if r.PendingRestored {
 			m.pulseMu.Lock()
@@ -455,27 +459,31 @@ func (m *Manager) syncReady(ctx context.Context) {
 	}
 }
 
-func (m *Manager) ensureBusSynced(ctx context.Context, name string, man *manifest.Manifest, users []store.NATSUser) {
+func (m *Manager) busReady(name string) bool {
 	m.pulseMu.Lock()
-	synced := m.busSync[name]
-	m.pulseMu.Unlock()
-	if synced || m.bus == nil {
-		return
+	defer m.pulseMu.Unlock()
+	return m.bus == nil || m.busSync[name]
+}
+
+func (m *Manager) ensureBusSynced(ctx context.Context, name string, man *manifest.Manifest, users []store.NATSUser) bool {
+	if m.busReady(name) {
+		return true
 	}
 	if _, ok := natsconf.User(users, natsconf.ModuleUser(name)); !ok {
-		return
+		return false
 	}
 	if err := m.ensureBus(ctx, name, man); err != nil {
 		m.logger.Debug("sync instance bus deferred", "instance", name, "err", err)
-		return
+		return false
 	}
 	if err := m.bus.Apply(ctx); err != nil {
 		m.logger.Debug("apply bus permissions deferred", "instance", name, "err", err)
-		return
+		return false
 	}
 	m.pulseMu.Lock()
 	m.busSync[name] = true
 	m.pulseMu.Unlock()
+	return true
 }
 
 func (m *Manager) ensureComponentRegistered(ctx context.Context, r store.Instance, man *manifest.Manifest) {
@@ -1356,6 +1364,9 @@ func (m *Manager) setDesired(ctx context.Context, name, desired string) error {
 		return ErrInstalling
 	}
 	if r.Op != "" {
+		return ErrBusy
+	}
+	if desired == store.DesiredRunning && !m.busReady(name) {
 		return ErrBusy
 	}
 	if err := m.store.SetInstanceDesired(ctx, name, desired); err != nil {
