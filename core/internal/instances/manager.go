@@ -1201,6 +1201,19 @@ func (m *Manager) summaryOf(r store.Instance) (Summary, []Check) {
 	return sum, checks
 }
 
+// A module may still be running while the restarted core rebuilds its
+// supervisor. Do not silently save settings without notifying that module.
+func (m *Manager) settingsTargetRunning(r store.Instance) (bool, error) {
+	if r.Desired == store.DesiredStopped {
+		return false, nil
+	}
+	st, ok := m.sup.Status(componentName(r.Name))
+	if !ok || st.State == system.StateUnknown {
+		return false, ErrBusy
+	}
+	return st.State == system.StateRunning || st.State == system.StateStarting, nil
+}
+
 // UpdateConfig validates and writes new settings, notifying a running module
 // on sys.<name>.config.changed and restarting only when required.
 func (m *Manager) UpdateConfig(ctx context.Context, name string, raw map[string]any) (bool, error) {
@@ -1233,6 +1246,10 @@ func (m *Manager) UpdateConfig(ctx context.Context, name string, raw map[string]
 	if err != nil {
 		return false, err
 	}
+	running, err := m.settingsTargetRunning(r)
+	if err != nil {
+		return false, err
+	}
 	if err := WriteConfigFile(m.instancesDir, name, cfgBytes); err != nil {
 		return false, err
 	}
@@ -1240,8 +1257,6 @@ func (m *Manager) UpdateConfig(ctx context.Context, name string, raw map[string]
 		return false, err
 	}
 
-	supSt, ok := m.sup.Status(componentName(name))
-	running := r.Desired == store.DesiredRunning && ok && (supSt.State == system.StateRunning || supSt.State == system.StateStarting)
 	if !running {
 		m.sup.Record(ctx, componentName(name), system.KindConfigApplied, "настройки сохранены", nil)
 		return false, nil
@@ -1316,6 +1331,10 @@ func (m *Manager) UpdateSecrets(ctx context.Context, name string, input map[stri
 	if len(updates) == 0 {
 		return fmt.Errorf("%w: не передано ни одного секрета", ErrInvalidSecret)
 	}
+	running, err := m.settingsTargetRunning(r)
+	if err != nil {
+		return err
+	}
 	if err := m.store.PutInstanceSecrets(ctx, name, updates, m.now().UTC()); err != nil {
 		return err
 	}
@@ -1326,8 +1345,7 @@ func (m *Manager) UpdateSecrets(ctx context.Context, name string, input map[stri
 	if err := WriteSecretsFiles(m.instancesDir, name, allSecrets); err != nil {
 		return err
 	}
-	supSt, ok := m.sup.Status(componentName(name))
-	if r.Desired == store.DesiredRunning && ok && (supSt.State == system.StateRunning || supSt.State == system.StateStarting) {
+	if running {
 		if err := m.sup.Restart(ctx, componentName(name), system.KindRestarted, "обновлены секреты"); err != nil {
 			return err
 		}

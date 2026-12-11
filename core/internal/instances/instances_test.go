@@ -504,6 +504,68 @@ func TestRestoreWaitsForInstanceBus(t *testing.T) {
 	}
 }
 
+func TestSettingsDuringCoreRestart(t *testing.T) {
+	ctx := t.Context()
+	m, _, _, st, mod := setupManager(t, "many", `
+config:
+  type: object
+  properties:
+    greeting: {type: string, default: hi}
+secrets:
+  - {key: token, title: Токен}
+`)
+	if _, err := m.Install(ctx, InstallRequest{
+		Module: mod.ID, Version: mod.Version, Name: "demo", Secrets: map[string]string{"token": "old"},
+		RightsSHA256: manifest.RightsHash(manifest.Consent(mod)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.Wait()
+	dir := InstanceDir(m.instancesDir, "demo")
+	read := func(path string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	original := read("config.json")
+	// A core restart loses supervisor state while the module keeps running.
+	m.sup.Remove(componentName("demo"))
+	for _, stage := range []string{"unregistered", "unknown"} {
+		if stage == "unknown" {
+			m.syncReady(ctx)
+			if s, ok := m.sup.Status(componentName("demo")); !ok || s.State != system.StateUnknown {
+				t.Fatalf("expected registered but not reconciled: %+v", s)
+			}
+		}
+		if _, err := m.UpdateConfig(ctx, "demo", map[string]any{"greeting": "changed"}); !errors.Is(err, ErrBusy) {
+			t.Errorf("%s: config error = %v, want busy", stage, err)
+		}
+		if err := m.UpdateSecrets(ctx, "demo", map[string]string{"token": "new"}); !errors.Is(err, ErrBusy) {
+			t.Errorf("%s: secrets error = %v, want busy", stage, err)
+		}
+		row, err := st.Instance(ctx, "demo")
+		if err != nil || string(row.Config) != original || read("config.json") != original {
+			t.Errorf("%s: config changed before reconciliation", stage)
+		}
+		secrets, err := st.InstanceSecrets(ctx, "demo")
+		if err != nil || string(secrets["token"]) != "old" || read("secrets/token") != "old" {
+			t.Errorf("%s: secrets changed before reconciliation", stage)
+		}
+	}
+	if err := m.StopInstance(ctx, "demo"); err != nil {
+		t.Fatal(err)
+	}
+	if restarted, err := m.UpdateConfig(ctx, "demo", map[string]any{"greeting": "changed"}); err != nil || restarted {
+		t.Fatalf("save while stopped: restarted=%v err=%v", restarted, err)
+	}
+	if err := m.UpdateSecrets(ctx, "demo", map[string]string{"token": "new"}); err != nil || read("secrets/token") != "new" {
+		t.Fatalf("save secrets while stopped: %v", err)
+	}
+}
+
 func TestProvisionBusDuringReload(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
