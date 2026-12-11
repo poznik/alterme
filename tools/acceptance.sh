@@ -151,7 +151,7 @@ code_b=$(curl -ks -b "$jar" -o "$tmpdir/inst_b" -w '%{http_code}' -H 'Content-Ty
 [ "$code_b" = 202 ] || fail "install probe-b: HTTP $code_b $(cat "$tmpdir/inst_b")"
 
 instance_ok() {
-  api "/api/instances/$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("phase")=="ready" and d.get("status")=="ok" else 1)'
+  api "/api/instances/$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("phase")=="ready" and d.get("state")=="running" and d.get("status")=="ok" else 1)'
 }
 wait_for 150 instance_ok probe-a || fail "probe-a not ok: $(api /api/instances/probe-a || true)"
 wait_for 150 instance_ok probe-b || fail "probe-b not ok: $(api /api/instances/probe-b || true)"
@@ -258,6 +258,9 @@ check_passes_in_probe >/dev/null || fail "gate failed while core was stopped"
 docker start "$i-core" >/dev/null
 wait_for 30 curl -ksf "$base/api/health" || fail "core did not come back after stop"
 wait_for 60 component_ready gate || fail "gate component not ready after core restart"
+# Gate and modules are reconciled independently. A module can answer a
+# canary while the core still has no supervisor state for its hot reload.
+wait_for 60 instance_ok probe-b || fail "probe-b not ready after core restart: $(api /api/instances/probe-b || true)"
 
 # Live canary: ok -> leak -> ok.
 canary_ok=$(gate_post POST '{}' /api/canary)
