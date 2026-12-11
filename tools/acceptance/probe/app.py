@@ -13,7 +13,7 @@ import psycopg
 from alterme import Event, FileRef, Module, Pass, Request
 from alterme.instance import Manifest
 
-app = Module()
+app = Module(key_refresh=3.0, health_every=2.0)
 _manifest = Manifest.load()
 
 if ("probe.v1", "demo.check") in _manifest.provides_rpc:

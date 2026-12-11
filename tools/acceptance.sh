@@ -273,7 +273,7 @@ api_post PUT '{"config":{"greeting":"hi-b","peer":"probe-a","host_addr":"'"$gw"'
 canary_back=$(gate_post POST '{}' /api/canary)
 echo "$canary_back" | grep -q '"status":"ok"' || fail "expected canary back to ok: $canary_back"
 
-# Urgent key rotation: previously issued pass must be rejected within ~60 s.
+# Urgent key rotation: previously issued pass must be rejected once probe's short JWKS cache expires.
 rot_code=$(gate_post POST '{"urgent":true}' /api/keys/rotate -o /dev/null -w '%{http_code}')
 [ "$rot_code" = 200 ] || fail "urgent rotate: HTTP $rot_code"
 
@@ -288,7 +288,7 @@ async def main():
     inst = instance.load()
     nc = await nats.connect(inst.nats_url, nkeys_seed=str(inst.creds), inbox_prefix=f"_INBOX.{inst.name}")
     try:
-        deadline = time.monotonic() + 70
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             hdrs = envelope.build(instance=inst.name, type="probe.secret.v1", pass_token=tok)
             subject = "rpc.probe.v1.secret.probe-b"
@@ -296,8 +296,8 @@ async def main():
             rep = await nc.request(subject, b"{}", headers=hdrs, timeout=4)
             if rep.headers.get("alter-status") == "denied":
                 return
-            await asyncio.sleep(5)
-        raise SystemExit("old pass still accepted after 70 s")
+            await asyncio.sleep(1)
+        raise SystemExit("old pass still accepted after 30 s")
     finally:
         await nc.close()
 

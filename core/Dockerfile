@@ -19,7 +19,8 @@ COPY cmd/ cmd/
 COPY internal/ internal/
 COPY --from=web /src/web/dist/ internal/webui/dist/
 COPY --from=web /src/web/dist-gate/ internal/gateui/dist/
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=$VERSION" \
     -o /out/alterme-core ./cmd/alterme-core
 # distroless has no shell: create the directories here and copy them over.
