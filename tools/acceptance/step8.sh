@@ -1,4 +1,4 @@
-# Sourced by tools/acceptance.sh once demo.sh has finished and before probe-a/probe-b are removed.
+# Sourced by tools/acceptance.sh once demo.sh has finished.
 
 echo "Checking Step 8: updates, rollback, dead letters and encrypted snapshots"
 
@@ -241,7 +241,7 @@ for s in $env_seqs; do
 done
 api /api/dead-letters | grep -q '"items":\[\]' || fail "dead-letters not empty after retry+discard: $(api /api/dead-letters)"
 
-# 3. Encrypted snapshot and clean restore into a separate installation.
+# 3. Encrypted snapshot and refused restores.
 status=$(curl -ks -b "$jar" -o "$tmpdir/snap-start" -w '%{http_code}' -X POST "$base/api/snapshots")
 [ "$status" = 202 ] || fail "start snapshot: HTTP $status $(cat "$tmpdir/snap-start")"
 
@@ -299,6 +299,42 @@ fi
 grep -q 'неверный пароль снимков' "$tmpdir/restore-bad.log" || fail "unexpected wrong password error"
 "$here/dev-down.sh" "$r_install" --volumes >/dev/null || fail "tear down wrong password attempt"
 
+# 4. Delete demo-up and confirm rollback backups directory was removed.
+for module in probe-a probe-b demo-up; do
+  docker container inspect -f '{{.Config.Image}}' "$i-mod-$module" > "$tmpdir/$module.image"
+done
+delete_instance demo-up
+if docker run --rm -v "$i-backups:/backups:ro" python:3.12-slim test -e /backups/updates/demo-up; then
+  fail "backup directory /backups/updates/demo-up left after instance delete"
+fi
+
+# Stop, start, logs, delete the remaining modules.
+curl -ksf -b "$jar" -X POST "$base/api/instances/probe-a/stop" >/dev/null
+wait_for 30 sh -c "curl -ksf -b '$jar' '$base/api/instances/probe-a' | grep -q '\"state\":\"stopped\"'" || fail "probe-a did not stop"
+curl -ksf -b "$jar" -X POST "$base/api/instances/probe-a/start" >/dev/null
+wait_for 30 sh -c "curl -ksf -b '$jar' '$base/api/instances/probe-a' | grep -q '\"state\":\"running\"'" || fail "probe-a did not start"
+api "/api/instances/probe-a/logs?tail=50" | grep -q '"logs"' || fail "logs missing"
+
+delete_instance probe-a
+delete_instance probe-b
+
+! docker ps -a --format '{{.Names}}' | grep -q "^$i-mod-" || fail "module containers left after delete"
+! docker volume ls -q --filter "label=alterme.install=$i" | grep -q "^$i-mod-" || fail "module volumes left after delete"
+mod_dbs=$(docker exec "$i-postgres" psql -U postgres -tAc "SELECT datname FROM pg_database WHERE datname LIKE 'mod_%'")
+[ -z "$mod_dbs" ] || fail "module databases left after delete: $mod_dbs"
+api /api/instances | grep -q '"instances":\[\]' || fail "instances list not empty after delete"
+wait_for 15 sh -c "curl -ksf -b '$jar' '$ui_base/ui/gate/api/places' | grep -q '\"places\":\[\]'" || fail "places not cleaned up after channel delete"
+
+# 5. Restore into a separate installation without any cached module images.
+remove_module_images || fail "could not remove test images"
+[ -s "$tmpdir/images" ] || fail "missing test image list"
+while read -r image_tag image_ref; do
+  if docker image inspect "$image_ref" >/dev/null 2>&1; then
+    fail "still cached: $image_tag ($image_ref)"
+  fi
+done < "$tmpdir/images"
+echo "Checking restore with an empty module image cache"
+
 printf '%s\n' "another long passphrase here" | "$here/dev-restore.sh" "$tag" "$tmpdir/snap.tar" "$r_install" "$r_port" "$r_ui_port" >/dev/null \
   || fail "dev-restore with valid password failed"
 
@@ -323,7 +359,11 @@ wait_for 150 r_inst_ok probe-a || fail "restored probe-a not ok: $(r_api /api/in
 wait_for 150 r_inst_ok probe-b || fail "restored probe-b not ok: $(r_api /api/instances/probe-b || true)"
 wait_for 150 r_inst_ok demo-up || fail "restored demo-up not ok: $(r_api /api/instances/demo-up || true)"
 for restored_module in probe-a probe-b demo-up; do
-  [ "$(docker inspect -f '{{.RestartCount}}' "$r_install-mod-$restored_module")" = 0 ] \
+  restored_container="$r_install-mod-$restored_module"
+  expected_image=$(cat "$tmpdir/$restored_module.image")
+  [ "$(docker container inspect -f '{{.Config.Image}}' "$restored_container")" = "$expected_image" ] \
+    || fail "restored $restored_module changed image"
+  [ "$(docker container inspect -f '{{.RestartCount}}' "$restored_container")" = 0 ] \
     || fail "restored $restored_module crashed during startup"
 done
 
@@ -341,9 +381,3 @@ wait_for 30 check_probe_ping "$r_install-mod-probe-b" probe-a restored true \
   || fail "probe-a did not receive sys.probe-a.restored on restored installation"
 
 "$here/dev-down.sh" "$r_install" --volumes >/dev/null || fail "tear down alterme-restore"
-
-# 4. Delete demo-up and confirm rollback backups directory was removed.
-delete_instance demo-up
-if docker run --rm -v "$i-backups:/backups:ro" python:3.12-slim test -e /backups/updates/demo-up; then
-  fail "backup directory /backups/updates/demo-up left after instance delete"
-fi
