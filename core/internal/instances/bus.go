@@ -29,7 +29,7 @@ const (
 func (m *Manager) provisionBus(ctx context.Context, name string, mod *manifest.Manifest) error {
 	for delay := 50 * time.Millisecond; ; delay *= 2 {
 		err := m.ensureBus(ctx, name, mod)
-		if !errors.Is(err, nats.ErrNoResponders) || delay > 200*time.Millisecond {
+		if !isNATSReloadGap(err) || delay > 400*time.Millisecond {
 			return err
 		}
 		select {
@@ -38,6 +38,12 @@ func (m *Manager) provisionBus(ctx context.Context, name string, mod *manifest.M
 		case <-time.After(delay):
 		}
 	}
+}
+
+func isNATSReloadGap(err error) bool {
+	return errors.Is(err, nats.ErrNoResponders) ||
+		errors.Is(err, nats.ErrJetStreamNotEnabled) ||
+		errors.Is(err, nats.ErrJetStreamNotEnabledForAccount)
 }
 
 func ensureInstanceBus(ctx context.Context, nc *nats.Conn, instance string, m *manifest.Manifest) error {
@@ -139,6 +145,35 @@ func cleanupInstanceBus(ctx context.Context, nc *nats.Conn, instance string, m *
 		!errors.Is(err, nats.ErrBucketNotFound) &&
 		!errors.Is(err, nats.ErrStreamNotFound) && firstErr == nil {
 		firstErr = fmt.Errorf("удаление бакета %s: %w", bucket, err)
+	}
+	return firstErr
+}
+
+// cleanupRemovedConsumers deletes durable consumers for events no longer in newM.Uses.Events.
+func cleanupRemovedConsumers(nc *nats.Conn, instance string, oldM, newM *manifest.Manifest) error {
+	if nc == nil || !nc.IsConnected() || oldM == nil || newM == nil {
+		return nil
+	}
+	keep := make(map[string]bool, len(newM.Uses.Events))
+	for _, t := range newM.Uses.Events {
+		keep[t] = true
+	}
+	js, err := nc.JetStream()
+	if err != nil {
+		return fmt.Errorf("jetstream: %w", err)
+	}
+	var firstErr error
+	for _, t := range oldM.Uses.Events {
+		if keep[t] {
+			continue
+		}
+		stream := manifest.StreamName(t)
+		consumer := manifest.ConsumerName(instance, t)
+		if err := js.DeleteConsumer(stream, consumer); err != nil &&
+			!errors.Is(err, nats.ErrConsumerNotFound) &&
+			!errors.Is(err, nats.ErrStreamNotFound) && firstErr == nil {
+			firstErr = fmt.Errorf("удаление потребителя %s/%s: %w", stream, consumer, err)
+		}
 	}
 	return firstErr
 }

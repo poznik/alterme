@@ -56,6 +56,10 @@ var (
 	ErrBadConfirm            = errors.New("подтверждение не совпадает с именем экземпляра")
 	ErrInstalling            = errors.New("экземпляр сейчас устанавливается или удаляется")
 	ErrInvalidServiceSpheres = errors.New("некорректные служебные сферы")
+	ErrBusy                  = errors.New("сейчас выполняется другая операция обслуживания")
+	ErrRightsChanged         = errors.New("изменились права или мажорная версия — требуется новое согласие")
+	ErrInvalidVersion        = errors.New("выберите версию выше текущей")
+	ErrBackupNotFound        = errors.New("точка отката не найдена")
 )
 
 // Docker is what the instance manager needs of the Docker Engine API.
@@ -83,6 +87,14 @@ type Store interface {
 	NATSUsers(ctx context.Context) ([]store.NATSUser, error)
 	PutNATSUser(ctx context.Context, u store.NATSUser) error
 	DeleteNATSUser(ctx context.Context, name string) error
+	SetInstanceOp(ctx context.Context, name, op string) error
+	ClearAllInstanceOps(ctx context.Context) (int64, error)
+	SetInstancePendingRestored(ctx context.Context, name string, pending bool) error
+	ApplyInstanceState(ctx context.Context, in store.Instance, secrets map[string][]byte, now time.Time) error
+	AddInstanceBackup(ctx context.Context, b store.InstanceBackup) error
+	InstanceBackups(ctx context.Context, instance string) ([]store.InstanceBackup, error)
+	InstanceBackup(ctx context.Context, instance, id string) (store.InstanceBackup, error)
+	DeleteInstanceBackup(ctx context.Context, id string) error
 }
 
 // Bus is the NATS system component interface.
@@ -102,12 +114,15 @@ type Postgres interface {
 // Catalog provides module manifests by id and version.
 type Catalog interface {
 	Find(id, version string) (*manifest.Manifest, bool)
+	Versions(id string) []*manifest.Manifest
 }
 
 // Config configures a Manager.
 type Config struct {
 	Install      string
 	InstancesDir string
+	BackupsDir   string
+	OpLock       *sync.Mutex
 	Docker       Docker
 	Store        Store
 	Supervisor   *system.Supervisor
@@ -185,6 +200,8 @@ type pulseState struct {
 type Manager struct {
 	install      string
 	instancesDir string
+	backupsDir   string
+	opLock       *sync.Mutex
 	docker       Docker
 	store        Store
 	sup          *system.Supervisor
@@ -206,6 +223,7 @@ type Manager struct {
 	started      map[string]time.Time
 	users        map[string]string // instance -> parsed "uid:gid"
 	busSync      map[string]bool   // instance -> bus objects ensured
+	restoring    map[string]bool   // instance -> sys.<name>.restored in flight
 	gateDirty    bool
 	gateLastSync string
 	ensureBus    func(context.Context, string, *manifest.Manifest) error
@@ -220,9 +238,14 @@ func NewManager(cfg Config) *Manager {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.OpLock == nil {
+		cfg.OpLock = &sync.Mutex{}
+	}
 	m := &Manager{
 		install:      cfg.Install,
 		instancesDir: cfg.InstancesDir,
+		backupsDir:   cfg.BackupsDir,
+		opLock:       cfg.OpLock,
 		docker:       cfg.Docker,
 		store:        cfg.Store,
 		sup:          cfg.Supervisor,
@@ -237,6 +260,7 @@ func NewManager(cfg Config) *Manager {
 		started:      map[string]time.Time{},
 		users:        map[string]string{},
 		busSync:      map[string]bool{},
+		restoring:    map[string]bool{},
 	}
 	if cfg.Bus != nil {
 		cfg.Bus.SetPermissions(m.Permissions)
@@ -372,6 +396,11 @@ func (m *Manager) Run(ctx context.Context) {
 func (m *Manager) Wait() { m.wg.Wait() }
 
 func (m *Manager) recover(ctx context.Context) {
+	if n, err := m.store.ClearAllInstanceOps(ctx); err != nil {
+		m.logger.Warn("clear interrupted instance ops", "err", err)
+	} else if n > 0 {
+		m.logger.Info("cleared interrupted instance ops", "count", n)
+	}
 	rows, err := m.store.Instances(ctx)
 	if err != nil {
 		m.logger.Warn("recover instances", "err", err)
@@ -414,6 +443,15 @@ func (m *Manager) syncReady(ctx context.Context) {
 		}
 		m.ensureBusSynced(ctx, r.Name, man, users)
 		m.ensureComponentRegistered(ctx, r, man)
+		if r.PendingRestored {
+			m.pulseMu.Lock()
+			ps := m.pulses[r.Name]
+			startedAt := m.started[r.Name]
+			m.pulseMu.Unlock()
+			if ps != nil && !ps.at.Before(startedAt) {
+				m.maybeSendRestored(r.Name)
+			}
+		}
 	}
 }
 
@@ -556,6 +594,67 @@ func (m *Manager) handleHealthMsg(msg *nats.Msg) {
 	st.nextRestart = time.Time{}
 	st.failing = false
 	m.pulseMu.Unlock()
+	m.maybeSendRestored(name)
+}
+
+func (m *Manager) maybeSendRestored(name string) {
+	if m.bus == nil {
+		return
+	}
+	m.pulseMu.Lock()
+	if m.restoring[name] {
+		m.pulseMu.Unlock()
+		return
+	}
+	m.pulseMu.Unlock()
+
+	m.bgMu.Lock()
+	bg := m.bgCtx
+	m.bgMu.Unlock()
+
+	r, err := m.store.Instance(bg, name)
+	if err != nil || !r.PendingRestored || r.Phase != store.PhaseReady {
+		return
+	}
+
+	m.pulseMu.Lock()
+	if m.restoring[name] {
+		m.pulseMu.Unlock()
+		return
+	}
+	m.restoring[name] = true
+	m.pulseMu.Unlock()
+
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		defer func() {
+			m.pulseMu.Lock()
+			delete(m.restoring, name)
+			m.pulseMu.Unlock()
+		}()
+		nc, err := m.bus.Core()
+		if err != nil || !nc.IsConnected() {
+			return
+		}
+		rctx, cancel := context.WithTimeout(bg, configTimeout)
+		defer cancel()
+		reply, err := nc.RequestWithContext(rctx, "sys."+name+".restored", []byte("{}"))
+		if err != nil {
+			m.logger.Debug("restored signal deferred", "instance", name, "err", err)
+			return
+		}
+		status := reply.Header.Get("alter-status")
+		if status != "" && status != "ok" {
+			m.logger.Warn("restored signal rejected", "instance", name, "status", status)
+			return
+		}
+		if err := m.store.SetInstancePendingRestored(bg, name, false); err != nil {
+			m.logger.Warn("clear pending_restored", "instance", name, "err", err)
+			return
+		}
+		m.sup.Record(bg, componentName(name), system.KindRestored, "данные восстановлены из снимка", nil)
+	}()
 }
 
 func (m *Manager) checkSilent(ctx context.Context) {
@@ -1031,6 +1130,11 @@ func (m *Manager) summaryOf(r store.Instance) (Summary, []Check) {
 		sum.Status = r.Phase
 		return sum, []Check{}
 	}
+	if r.Op != "" {
+		sum.Phase = r.Op
+		sum.Status = r.Op
+		return sum, []Check{}
+	}
 
 	supSt, ok := m.sup.Status(componentName(r.Name))
 	if ok {
@@ -1106,6 +1210,9 @@ func (m *Manager) UpdateConfig(ctx context.Context, name string, raw map[string]
 	if r.Phase != store.PhaseReady {
 		return false, ErrInstalling
 	}
+	if r.Op != "" {
+		return false, ErrBusy
+	}
 	man, err := manifest.Parse(r.Manifest)
 	if err != nil {
 		return false, err
@@ -1177,6 +1284,9 @@ func (m *Manager) UpdateSecrets(ctx context.Context, name string, input map[stri
 	if r.Phase != store.PhaseReady {
 		return ErrInstalling
 	}
+	if r.Op != "" {
+		return ErrBusy
+	}
 	man, err := manifest.Parse(r.Manifest)
 	if err != nil {
 		return err
@@ -1245,6 +1355,9 @@ func (m *Manager) setDesired(ctx context.Context, name, desired string) error {
 	if r.Phase != store.PhaseReady {
 		return ErrInstalling
 	}
+	if r.Op != "" {
+		return ErrBusy
+	}
 	if err := m.store.SetInstanceDesired(ctx, name, desired); err != nil {
 		return err
 	}
@@ -1286,6 +1399,9 @@ func (m *Manager) Remove(ctx context.Context, name, confirm string) error {
 	if r.Phase == store.PhaseInstalling {
 		return ErrInstalling
 	}
+	if r.Op != "" {
+		return ErrBusy
+	}
 	if err := m.store.SetInstancePhase(ctx, name, store.PhaseRemoving); err != nil {
 		return err
 	}
@@ -1319,6 +1435,7 @@ func (m *Manager) purge(ctx context.Context, name string, man *manifest.Manifest
 	if err := RemoveFiles(m.instancesDir, name); err != nil {
 		return err
 	}
+	m.removeBackupsDir(name)
 
 	if m.docker != nil && (man == nil || man.Storage.Volume) {
 		if err := m.docker.VolumeRemove(ctx, m.volumeName(name)); err != nil && !errors.Is(err, docker.ErrNotFound) {
@@ -1486,6 +1603,11 @@ func (c *moduleComponent) Spec() container.CreateRequest {
 func (c *moduleComponent) Prepare(context.Context, bool) error { return nil }
 
 func (c *moduleComponent) BeforeCreate(ctx context.Context) error {
+	if len(c.man.Network.Internet) > 0 && c.mgr.docker != nil {
+		if err := c.mgr.ensureInternetNetwork(ctx); err != nil {
+			return err
+		}
+	}
 	if !c.man.Storage.Volume {
 		return nil
 	}

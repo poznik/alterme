@@ -35,7 +35,7 @@ def register(app: Module) -> None:
     @app.event(UPDATED)
     @app.event(RELEASE)
     async def record(ev: Event) -> None:
-        if ev.source in VERSIONS:
+        if ev.source in VERSIONS or ev.source == "demo-up":
             events[ev.source, ev.type].put_nowait(ev)
 
     async def expect_event(target: str, event_type: str, key: str, body: dict[str, Any]) -> Event:
@@ -107,14 +107,25 @@ def register(app: Module) -> None:
         await send(data, "ok")
         await send(data, "conflict")
 
-    async def get_note(target: str, note: str, pass_: IssuedPass, *, updated: bool) -> FileRef:
+    async def get_note(
+        target: str,
+        version: str,
+        note: str,
+        pass_: IssuedPass,
+        *,
+        updated: bool,
+        expect_tags: list[str] | None = None,
+    ) -> FileRef:
         body = await app.call("demo.v1", "notes.get", {"id": note}, instance=target, pass_=pass_)
         assert body["id"] == note and body["text"] == (UPDATED_TEXT if updated else TEXT), body
         assert sorted(body["spheres"]) == SPHERES, body
-        if VERSIONS[target] == "1.0.0":
+        if version == "1.0.0":
             assert "tags" not in body, body
         else:
-            assert body["tags"] == (TAGS if updated else ["fixture"]), body
+            want_tags = (
+                expect_tags if expect_tags is not None else (TAGS if updated else ["fixture"])
+            )
+            assert body["tags"] == want_tags, body
         assert set(body["attachment"]) == {"ref"}, body
         out_ref = FileRef.from_json(body["attachment"])
         assert out_ref.bucket == f"in-{app.instance.name}", out_ref
@@ -130,13 +141,20 @@ def register(app: Module) -> None:
         if req.source != app.instance.name:
             raise Denied("test driver is restricted to this instance")
         target = req.body["target"]
-        version = VERSIONS[target]
+        version = str(req.body.get("version") or VERSIONS[target])
         full = await app.passes.issue("pl_demo_full", "m_demo")
         all_spheres = frozenset(SPHERES)
         assert full.read == full.write == all_spheres
         if "saved" in req.body:
             saved = req.body["saved"]
-            ref = await get_note(target, saved["id"], full, updated=True)
+            ref = await get_note(
+                target,
+                version,
+                saved["id"],
+                full,
+                updated=True,
+                expect_tags=saved.get("tags"),
+            )
             assert ref.key != saved["attachment_key"], ref
             return {"id": saved["id"], "attachment_key": ref.key}
 
@@ -185,7 +203,7 @@ def register(app: Module) -> None:
             else:
                 raise AssertionError("note with an incorrect attachment checksum was accepted")
 
-        first_ref = await get_note(target, note, full, updated=False)
+        first_ref = await get_note(target, version, note, full, updated=False)
         assert first_ref.key != blob.key, first_ref
         update = {"id": note, "text": UPDATED_TEXT}
         if version != "1.0.0":
@@ -196,7 +214,7 @@ def register(app: Module) -> None:
         else:
             result = await app.call("demo.v1", "notes.update", update, instance=target, pass_=full)
             assert result == {"id": note}, result
-        ref = await get_note(target, note, full, updated=True)
+        ref = await get_note(target, version, note, full, updated=True)
         assert ref.key not in (blob.key, first_ref.key), ref
         if version != "2.0.0":
             queue = events[target, UPDATED]

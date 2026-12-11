@@ -311,6 +311,9 @@ func (m *Manager) UpdateServiceSpheres(ctx context.Context, name string, spheres
 	if r.Phase != store.PhaseReady {
 		return ErrInstalling
 	}
+	if r.Op != "" {
+		return ErrBusy
+	}
 	man, err := manifest.Parse(r.Manifest)
 	if err != nil {
 		return err

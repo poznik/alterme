@@ -552,6 +552,258 @@ export async function login(loginName: string, password: string): Promise<void> 
   await request("POST", "/api/login", { login: loginName, password });
 }
 
+export type RightsDiff = {
+  added: ConsentLine[];
+  removed: ConsentLine[];
+  expanded: boolean;
+  majorBump: boolean;
+  sameHash: boolean;
+};
+
+export type UpdateOption = {
+  version: string;
+  summary: string;
+  rights: ConsentLine[];
+  rightsSha256: string;
+  diff: RightsDiff;
+  needsConsent: boolean;
+  configSchema?: Record<string, unknown>;
+  configValid: boolean;
+  missingSecrets: SecretSpec[];
+};
+
+export type InstanceBackup = {
+  id: string;
+  version: string;
+  hasDb: boolean;
+  hasVolume: boolean;
+  sizeBytes: number;
+  createdAt: string;
+};
+
+export type DeadLetterItem = {
+  seq: number;
+  id: string;
+  type: string;
+  source: string;
+  instance: string;
+  time: string;
+  storedAt: string;
+  spheres?: string[];
+  subject: string;
+  stream: string;
+  streamSeq: number;
+  consumer: string;
+  deliveries: number;
+  reason: string;
+  error: string;
+};
+
+export type SnapshotMeta = {
+  id: string;
+  filename: string;
+  kind: string;
+  sizeBytes: number;
+  keyFingerprint: string;
+  createdAt: string;
+};
+
+export type SnapshotSettings = {
+  enabled: boolean;
+  hourUtc: number;
+  keep: number;
+  lastAutoAt?: string;
+};
+
+export type SnapshotsStatus = {
+  snapshots: SnapshotMeta[];
+  settings: SnapshotSettings;
+  running: boolean;
+  lastError?: string;
+  currentKeyFingerprint?: string;
+};
+
+function parseOptArray<T>(v: unknown, item: (x: unknown) => T | null): T[] | null {
+  if (v === undefined || v === null) return [];
+  return parseArray(v, item);
+}
+
+export function parseRightsDiff(v: unknown): RightsDiff | null {
+  if (!isRecord(v)) return null;
+  if (
+    typeof v.expanded !== "boolean" ||
+    typeof v.major_bump !== "boolean" ||
+    typeof v.same_hash !== "boolean"
+  )
+    return null;
+  const added = parseOptArray(v.added, parseConsentLine);
+  const removed = parseOptArray(v.removed, parseConsentLine);
+  if (!added || !removed) return null;
+  return {
+    added,
+    removed,
+    expanded: v.expanded,
+    majorBump: v.major_bump,
+    sameHash: v.same_hash,
+  };
+}
+
+export function parseUpdateOption(v: unknown): UpdateOption | null {
+  if (!isRecord(v)) return null;
+  const { version, summary, rights_sha256, needs_consent, config_valid } = v;
+  if (
+    typeof version !== "string" ||
+    typeof summary !== "string" ||
+    typeof rights_sha256 !== "string" ||
+    typeof needs_consent !== "boolean" ||
+    typeof config_valid !== "boolean"
+  )
+    return null;
+  const rights = parseOptArray(v.rights, parseConsentLine);
+  const diff = parseRightsDiff(v.diff);
+  const missingSecrets = parseOptArray(v.missing_secrets, parseSecretSpec);
+  if (!rights || !diff || !missingSecrets) return null;
+  return {
+    version,
+    summary,
+    rights,
+    rightsSha256: rights_sha256,
+    diff,
+    needsConsent: needs_consent,
+    configSchema: isRecord(v.config_schema) ? v.config_schema : undefined,
+    configValid: config_valid,
+    missingSecrets,
+  };
+}
+
+export function parseInstanceBackup(v: unknown): InstanceBackup | null {
+  if (!isRecord(v)) return null;
+  const { id, version, has_db, has_volume, size_bytes, created_at } = v;
+  if (
+    typeof id !== "string" ||
+    typeof version !== "string" ||
+    typeof has_db !== "boolean" ||
+    typeof has_volume !== "boolean" ||
+    typeof size_bytes !== "number" ||
+    typeof created_at !== "string"
+  )
+    return null;
+  return {
+    id,
+    version,
+    hasDb: has_db,
+    hasVolume: has_volume,
+    sizeBytes: size_bytes,
+    createdAt: created_at,
+  };
+}
+
+export function parseDeadLetterItem(v: unknown): DeadLetterItem | null {
+  if (!isRecord(v)) return null;
+  const {
+    seq,
+    id,
+    type,
+    source,
+    instance,
+    time,
+    stored_at,
+    subject,
+    stream,
+    stream_seq,
+    consumer,
+    deliveries,
+    reason,
+    error,
+  } = v;
+  if (
+    typeof seq !== "number" ||
+    typeof id !== "string" ||
+    typeof type !== "string" ||
+    typeof source !== "string" ||
+    typeof instance !== "string" ||
+    typeof time !== "string" ||
+    typeof stored_at !== "string" ||
+    typeof subject !== "string" ||
+    typeof stream !== "string" ||
+    typeof stream_seq !== "number" ||
+    typeof consumer !== "string" ||
+    typeof deliveries !== "number" ||
+    typeof reason !== "string" ||
+    typeof error !== "string"
+  )
+    return null;
+  const out: DeadLetterItem = {
+    seq,
+    id,
+    type,
+    source,
+    instance,
+    time,
+    storedAt: stored_at,
+    subject,
+    stream,
+    streamSeq: stream_seq,
+    consumer,
+    deliveries,
+    reason,
+    error,
+  };
+  if (v.spheres !== undefined && v.spheres !== null) {
+    const sp = parseStringArray(v.spheres);
+    if (!sp) return null;
+    out.spheres = sp;
+  }
+  return out;
+}
+
+export function parseSnapshotMeta(v: unknown): SnapshotMeta | null {
+  if (!isRecord(v)) return null;
+  const { id, filename, kind, size_bytes, key_fingerprint, created_at } = v;
+  if (
+    typeof id !== "string" ||
+    typeof filename !== "string" ||
+    typeof kind !== "string" ||
+    typeof size_bytes !== "number" ||
+    typeof key_fingerprint !== "string" ||
+    typeof created_at !== "string"
+  )
+    return null;
+  return {
+    id,
+    filename,
+    kind,
+    sizeBytes: size_bytes,
+    keyFingerprint: key_fingerprint,
+    createdAt: created_at,
+  };
+}
+
+export function parseSnapshotSettings(v: unknown): SnapshotSettings | null {
+  if (!isRecord(v)) return null;
+  const { enabled, hour_utc, keep } = v;
+  if (typeof enabled !== "boolean" || typeof hour_utc !== "number" || typeof keep !== "number") return null;
+  const lastAutoAt = optString(v.last_auto_at);
+  if (lastAutoAt === null) return null;
+  const out: SnapshotSettings = { enabled, hourUtc: hour_utc, keep };
+  if (lastAutoAt) out.lastAutoAt = lastAutoAt;
+  return out;
+}
+
+export function parseSnapshotsStatus(v: unknown): SnapshotsStatus | null {
+  if (!isRecord(v)) return null;
+  const snapshots = parseOptArray(v.snapshots, parseSnapshotMeta);
+  const settings = parseSnapshotSettings(v.settings);
+  if (!snapshots || !settings || typeof v.running !== "boolean") return null;
+  const lastError = optString(v.last_error);
+  const currentKeyFingerprint = optString(v.current_key_fingerprint);
+  if (lastError === null || currentKeyFingerprint === null) return null;
+  const out: SnapshotsStatus = { snapshots, settings, running: v.running };
+  if (lastError) out.lastError = lastError;
+  if (currentKeyFingerprint) out.currentKeyFingerprint = currentKeyFingerprint;
+  return out;
+}
+
 export async function logout(): Promise<void> {
   await request("POST", "/api/logout");
 }
@@ -562,6 +814,114 @@ export async function logoutAll(): Promise<void> {
 
 export async function changePassword(current: string, next: string): Promise<void> {
   await request("POST", "/api/password", { current, new: next });
+}
+
+export async function changeSnapshotPassword(currentPassword: string, newPassword: string): Promise<void> {
+  await request("POST", "/api/snapshot-password", {
+    current_password: currentPassword,
+    new_password: newPassword,
+  });
+}
+
+export async function fetchInstanceUpdates(name: string, signal?: AbortSignal): Promise<UpdateOption[]> {
+  const res = await request("GET", `/api/instances/${encodeURIComponent(name)}/updates`, undefined, signal);
+  const list = isRecord(res) ? parseOptArray(res.updates, parseUpdateOption) : null;
+  if (!list) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  return list;
+}
+
+export type UpdateInput = {
+  version: string;
+  rightsSha256?: string;
+  config?: Record<string, unknown>;
+  secrets?: Record<string, string>;
+};
+
+export async function updateInstance(name: string, input: UpdateInput): Promise<InstanceSummary> {
+  const payload: Record<string, unknown> = { version: input.version };
+  if (input.rightsSha256 !== undefined) payload.rights_sha256 = input.rightsSha256;
+  if (input.config !== undefined) payload.config = input.config;
+  if (input.secrets !== undefined && Object.keys(input.secrets).length > 0) payload.secrets = input.secrets;
+  const res = parseInstanceSummary(
+    await request("POST", `/api/instances/${encodeURIComponent(name)}/update`, payload),
+  );
+  if (!res) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  return res;
+}
+
+export async function fetchInstanceBackups(name: string, signal?: AbortSignal): Promise<InstanceBackup[]> {
+  const res = await request("GET", `/api/instances/${encodeURIComponent(name)}/backups`, undefined, signal);
+  const list = isRecord(res) ? parseOptArray(res.backups, parseInstanceBackup) : null;
+  if (!list) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  return list;
+}
+
+export async function rollbackInstance(name: string, backupId?: string): Promise<InstanceSummary> {
+  const payload: Record<string, unknown> = {};
+  if (backupId !== undefined) payload.backup_id = backupId;
+  const res = parseInstanceSummary(
+    await request("POST", `/api/instances/${encodeURIComponent(name)}/rollback`, payload),
+  );
+  if (!res) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  return res;
+}
+
+export async function fetchDeadLetters(
+  params?: { instance?: string; reason?: string; limit?: number; before?: number },
+  signal?: AbortSignal,
+): Promise<DeadLetterItem[]> {
+  const q = new URLSearchParams();
+  if (params?.instance) q.set("instance", params.instance);
+  if (params?.reason) q.set("reason", params.reason);
+  if (params?.limit !== undefined) q.set("limit", String(params.limit));
+  if (params?.before !== undefined) q.set("before", String(params.before));
+  const qs = q.toString();
+  const res = await request("GET", qs ? `/api/dead-letters?${qs}` : "/api/dead-letters", undefined, signal);
+  const list = isRecord(res) ? parseOptArray(res.items, parseDeadLetterItem) : null;
+  if (!list) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  return list;
+}
+
+export async function retryDeadLetter(seq: number): Promise<void> {
+  await request("POST", `/api/dead-letters/${seq}/retry`);
+}
+
+export async function discardDeadLetter(seq: number): Promise<void> {
+  await request("DELETE", `/api/dead-letters/${seq}`);
+}
+
+export async function fetchSnapshots(signal?: AbortSignal): Promise<SnapshotsStatus> {
+  const st = parseSnapshotsStatus(await request("GET", "/api/snapshots", undefined, signal));
+  if (!st) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  return st;
+}
+
+export async function startSnapshot(): Promise<void> {
+  await request("POST", "/api/snapshots");
+}
+
+export async function updateSnapshotSettings(settings: {
+  enabled: boolean;
+  hourUtc: number;
+  keep: number;
+}): Promise<SnapshotsStatus> {
+  const st = parseSnapshotsStatus(
+    await request("PUT", "/api/snapshots/settings", {
+      enabled: settings.enabled,
+      hour_utc: settings.hourUtc,
+      keep: settings.keep,
+    }),
+  );
+  if (!st) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  return st;
+}
+
+export async function deleteSnapshot(id: string): Promise<void> {
+  await request("DELETE", `/api/snapshots/${encodeURIComponent(id)}`);
+}
+
+export function snapshotDownloadUrl(id: string): string {
+  return `/api/snapshots/${encodeURIComponent(id)}/download`;
 }
 
 /** A message for people from anything a call may throw. */

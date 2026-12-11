@@ -42,6 +42,7 @@ type fakeDocker struct {
 	logs         map[string][]byte
 	failStep     string
 	createCalled int
+	onStart      func(name string, req container.CreateRequest)
 }
 
 func newFakeDocker() *fakeDocker {
@@ -172,11 +173,17 @@ func (f *fakeDocker) ContainerCreate(_ context.Context, name string, req contain
 
 func (f *fakeDocker) ContainerStart(_ context.Context, name string) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if _, ok := f.containers[name]; !ok {
+	req, ok := f.containers[name]
+	if !ok {
+		f.mu.Unlock()
 		return notFound()
 	}
 	f.running[name] = true
+	hook := f.onStart
+	f.mu.Unlock()
+	if hook != nil {
+		hook(name, req)
+	}
 	return nil
 }
 
@@ -274,6 +281,20 @@ type fakeCatalog struct {
 func (c *fakeCatalog) Find(id, version string) (*manifest.Manifest, bool) {
 	m, ok := c.items[id+"@"+version]
 	return m, ok
+}
+
+func (c *fakeCatalog) Versions(id string) []*manifest.Manifest {
+	var out []*manifest.Manifest
+	for _, m := range c.items {
+		if m.ID == id {
+			out = append(out, m)
+		}
+	}
+	slices.SortFunc(out, func(a, b *manifest.Manifest) int {
+		cmp, _ := manifest.CompareSemver(b.Version, a.Version)
+		return cmp
+	})
+	return out
 }
 
 func testManifest(t *testing.T, instancesMode, extraYAML string) (*manifest.Manifest, []byte) {
@@ -444,7 +465,8 @@ func TestProvisionBusDuringReload(t *testing.T) {
 		want  error
 		calls int
 	}{
-		{"reload", errors.Join(errors.New("bucket"), nats.ErrNoResponders), nil, 2},
+		{"reload no responders", errors.Join(errors.New("bucket"), nats.ErrNoResponders), nil, 2},
+		{"reload js disabled", errors.Join(errors.New("consumer"), nats.ErrJetStreamNotEnabled), nil, 2},
 		{"other error", nats.ErrAuthorization, nats.ErrAuthorization, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

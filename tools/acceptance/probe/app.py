@@ -23,6 +23,7 @@ if ("probe.v1", "demo.check") in _manifest.provides_rpc:
 
 _peer_file_ok = False
 _peer_event_ok = False
+_dlq_marker: str | None = None
 _exchange_task: asyncio.Task[None] | None = None
 
 
@@ -45,9 +46,19 @@ async def on_config(new_cfg: dict[str, Any]) -> None:
     app.log.info("config updated", extra={"greeting": new_cfg.get("greeting", "")})
 
 
+@app.on_restored
+async def on_restored() -> None:
+    Path("/data/restored.txt").write_text("restored", encoding="utf-8")
+
+
 @app.rpc("probe.v1", "ping")
 async def ping(req: Request) -> dict[str, Any]:
-    return {"greeting": app.config.get("greeting", ""), "by": app.instance.name}
+    return {
+        "greeting": app.config.get("greeting", ""),
+        "by": app.instance.name,
+        "restored": Path("/data/restored.txt").exists(),
+        "dlq_marker": _dlq_marker,
+    }
 
 
 if ("probe.v1", "secret") in _manifest.provides_rpc:
@@ -81,9 +92,11 @@ if _manifest.owner:
 
 @app.event("probe.pinged.v1")
 async def on_pinged(ev: Event) -> None:
-    global _peer_event_ok, _peer_file_ok
+    global _peer_event_ok, _peer_file_ok, _dlq_marker
     peer = app.config.get("peer", "")
     if ev.source == peer and ev.body.get("target") == app.instance.name:
+        if isinstance(ev.body.get("dlq_marker"), str):
+            _dlq_marker = ev.body["dlq_marker"]
         _peer_event_ok = True
         raw_ref = ev.body.get("file")
         if isinstance(raw_ref, dict):

@@ -313,6 +313,37 @@ func (s *Service) ChangePassword(ctx context.Context, token string, acc Account,
 	return s.st.UpdatePassword(ctx, acc.ID, phc, s.now(), HashSessionToken(token))
 }
 
+// ChangeSnapshotPassword derives and stores a new X25519 snapshot public key
+// after checking the owner's current login password.
+func (s *Service) ChangeSnapshotPassword(ctx context.Context, acc Account, currentLoginPassword, newSnapshotPassword string) error {
+	stored, err := s.st.AccountByLogin(ctx, acc.Login)
+	if err != nil {
+		return err
+	}
+	ok, err := s.pw.Verify(ctx, stored.PasswordHash, currentLoginPassword)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrBadPassword
+	}
+	if err := checkPassword("snapshot_password", newSnapshotPassword); err != nil {
+		return err
+	}
+	if newSnapshotPassword == currentLoginPassword {
+		return &ValidationError{Code: "same_passwords", Message: "Пароль снимков должен отличаться от пароля входа."}
+	}
+	key, err := NewSnapshotKey(ctx, s.snap, newSnapshotPassword)
+	if err != nil {
+		return err
+	}
+	return s.st.UpdateSnapshotKey(ctx, store.SnapshotKey{
+		PublicKey: key.PublicKey,
+		KDF:       key.KDF,
+		CreatedAt: s.now(),
+	})
+}
+
 // PruneSessions deletes expired sessions.
 func (s *Service) PruneSessions(ctx context.Context) (int64, error) {
 	now := s.now()

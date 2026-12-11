@@ -33,6 +33,10 @@ type Instances interface {
 	StopInstance(ctx context.Context, name string) error
 	Remove(ctx context.Context, name, confirm string) error
 	Logs(ctx context.Context, name string, tail int) (string, error)
+	AvailableUpdates(ctx context.Context, name string) ([]instances.UpdateOption, error)
+	Update(ctx context.Context, name string, req instances.UpdateRequest) (instances.Summary, error)
+	ListBackups(ctx context.Context, name string) ([]instances.BackupSummary, error)
+	Rollback(ctx context.Context, name, backupID string) (instances.Summary, error)
 }
 
 func (h *handler) catalogSnapshot(w http.ResponseWriter, _ *http.Request, _ session) {
@@ -267,8 +271,12 @@ func (h *handler) writeInstanceError(w http.ResponseWriter, r *http.Request, err
 			"message": ce.Error(),
 			"fields":  ce.Fields,
 		})
-	case errors.Is(err, instances.ErrModuleNotFound), errors.Is(err, instances.ErrInstanceNotFound):
+	case errors.Is(err, instances.ErrModuleNotFound), errors.Is(err, instances.ErrInstanceNotFound), errors.Is(err, instances.ErrBackupNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, instances.ErrRightsChanged):
+		writeError(w, http.StatusConflict, "rights_changed", err.Error())
+	case errors.Is(err, instances.ErrBusy):
+		writeError(w, http.StatusConflict, "busy", err.Error())
 	case errors.Is(err, instances.ErrNameTaken), errors.Is(err, instances.ErrSingleInstance), errors.Is(err, instances.ErrInstalling):
 		writeError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, instances.ErrGateUnavailable):
@@ -278,6 +286,7 @@ func (h *handler) writeInstanceError(w http.ResponseWriter, r *http.Request, err
 		errors.Is(err, instances.ErrMissingSecret),
 		errors.Is(err, instances.ErrInvalidSecret),
 		errors.Is(err, instances.ErrInvalidServiceSpheres),
+		errors.Is(err, instances.ErrInvalidVersion),
 		errors.Is(err, instances.ErrBadConfirm):
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 	default:

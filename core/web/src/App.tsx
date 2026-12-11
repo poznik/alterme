@@ -5,6 +5,7 @@ import { Login } from "./auth/Login";
 import { Setup } from "./auth/Setup";
 import { Layout } from "./shell/Layout";
 import { Catalog, CatalogInstall } from "./pages/Catalog";
+import { DeadLetters } from "./pages/DeadLetters";
 import { Docs } from "./pages/Docs";
 import { Health } from "./pages/Health";
 import { ModuleDetail, Modules } from "./pages/Modules";
@@ -66,6 +67,7 @@ export function App() {
         <Route path="/modules/:name" element={<ModuleDetail />} />
         <Route path="/catalog" element={<Catalog />} />
         <Route path="/catalog/:id/:version" element={<CatalogInstall />} />
+        <Route path="/dead-letters" element={<DeadLetters />} />
         <Route path="/settings" element={<Settings onSignedOut={refresh} />} />
         <Route path="/docs" element={<Docs />} />
         <Route path="*" element={<NotFound />} />

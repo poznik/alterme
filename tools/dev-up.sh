@@ -16,7 +16,7 @@ gid=$(stat -c %g "$sock")
 label() { echo "--label alterme.install=$i --label alterme.role=$1"; }
 
 docker rm -f "$i-core" "$i-proxy" >/dev/null 2>&1 || true
-for v in core proxy nats-conf postgres-conf instances; do
+for v in core proxy nats-conf postgres-conf instances backups; do
   docker volume create --label "alterme.install=$i" "$i-$v" >/dev/null
 done
 
@@ -32,6 +32,7 @@ docker run -d --name "$i-proxy" --restart unless-stopped $(label proxy) \
 docker run -d --name "$i-core" --restart unless-stopped $(label core) \
   -p "$port:8443" -p "$ui_port:8444" --read-only --tmpfs /tmp \
   -v "$i-core:/data" -v "$i-proxy:/run/alterme/proxy" \
+  -v "$i-backups:/backups" \
   -v "$i-nats-conf:/run/alterme/nats" -v "$i-postgres-conf:/run/alterme/postgres" \
   -v "$i-instances:/run/alterme/instances" \
   "$image" serve --install "$i" --core-public-port "$port" --ui-listen :8444 --ui-public-port "$ui_port" ${ALTERME_CORE_FLAGS:-} >/dev/null

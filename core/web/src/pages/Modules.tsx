@@ -5,18 +5,24 @@ import {
   errorMessage,
   fetchCatalogVersion,
   fetchInstance,
+  fetchInstanceBackups,
   fetchInstanceLogs,
+  fetchInstanceUpdates,
   fetchInstances,
   removeInstance,
+  rollbackInstance,
   startInstance,
   stopInstance,
+  updateInstance,
   updateInstanceConfig,
   updateInstanceSecrets,
   updateServiceSpheres,
   type FieldError,
+  type InstanceBackup,
   type InstanceDetail,
   type InstanceSummary,
   type Sphere,
+  type UpdateOption,
 } from "../api";
 import { SchemaForm } from "../ui/SchemaForm";
 
@@ -39,9 +45,24 @@ const statusTags: Record<string, { text: string; tone: string }> = {
   silent: { text: "нет пульса", tone: "bad" },
   starting: { text: "ждём пульс", tone: "warn" },
   installing: { text: "устанавливается", tone: "warn" },
+  updating: { text: "обновляется", tone: "warn" },
+  rolling_back: { text: "откатывается", tone: "warn" },
   removing: { text: "удаляется", tone: "warn" },
   stopped: { text: "остановлен", tone: "" },
 };
+
+function formatTime(iso: string): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "medium" });
+}
+
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} Б`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} КБ`;
+  return `${(n / (1024 * 1024)).toFixed(1)} МБ`;
+}
 
 function Tag({ value, labels }: { value: string; labels: Record<string, { text: string; tone: string }> }) {
   const info = labels[value] ?? { text: value, tone: "" };
@@ -166,6 +187,19 @@ function ModuleDetailView({ name }: { name: string }) {
   const [rmBusy, setRmBusy] = useState(false);
   const [rmErr, setRmErr] = useState<string | null>(null);
 
+  const [updates, setUpdates] = useState<UpdateOption[] | null>(null);
+  const [selectedVer, setSelectedVer] = useState("");
+  const [updConfigDraft, setUpdConfigDraft] = useState<Record<string, unknown> | null>(null);
+  const [updJsonValid, setUpdJsonValid] = useState(true);
+  const [updCfgFieldErrs, setUpdCfgFieldErrs] = useState<FieldError[] | undefined>(undefined);
+  const [updSecDraft, setUpdSecDraft] = useState<Record<string, string>>({});
+  const [updBusy, setUpdBusy] = useState(false);
+  const [updMsg, setUpdMsg] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  const [backups, setBackups] = useState<InstanceBackup[] | null>(null);
+  const [rbBusy, setRbBusy] = useState(false);
+  const [rbMsg, setRbMsg] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
   const loadOnce = useCallback(
     (signal?: AbortSignal) =>
       fetchInstance(name, signal).then((d) => {
@@ -229,6 +263,29 @@ function ModuleDetailView({ name }: { name: string }) {
   const detModule = det?.module;
   const detVersion = det?.version;
   const detDataAccess = det?.dataAccess;
+  const detPhase = det?.phase;
+
+  const loadUpdatesAndBackups = useCallback(
+    (signal?: AbortSignal) => {
+      fetchInstanceUpdates(name, signal)
+        .then((list) => {
+          setUpdates(list);
+          setSelectedVer((prev) => (list.some((u) => u.version === prev) ? prev : (list[0]?.version ?? "")));
+        })
+        .catch(() => {});
+      fetchInstanceBackups(name, signal)
+        .then(setBackups)
+        .catch(() => {});
+    },
+    [name],
+  );
+
+  useEffect(() => {
+    if (!detVersion || detPhase !== "ready") return;
+    const ctrl = new AbortController();
+    loadUpdatesAndBackups(ctrl.signal);
+    return () => ctrl.abort();
+  }, [detVersion, detPhase, loadUpdatesAndBackups]);
 
   useEffect(() => {
     if (!detModule || !detVersion || detDataAccess !== "service") return;
@@ -332,6 +389,58 @@ function ModuleDetailView({ name }: { name: string }) {
     } catch (err: unknown) {
       setRmErr(errorMessage(err));
       setRmBusy(false);
+    }
+  }
+
+  const chosenUpdate = updates?.find((u) => u.version === selectedVer) ?? updates?.[0] ?? null;
+
+  function onSelectUpdateVersion(ver: string) {
+    setSelectedVer(ver);
+    setUpdConfigDraft(det ? det.config : null);
+    setUpdCfgFieldErrs(undefined);
+    setUpdSecDraft({});
+    setUpdMsg(null);
+  }
+
+  async function onUpdate(e: FormEvent) {
+    e.preventDefault();
+    if (!det || !chosenUpdate) return;
+    const secrets: Record<string, string> = {};
+    for (const [k, v] of Object.entries(updSecDraft)) {
+      if (v !== "") secrets[k] = v;
+    }
+    setUpdBusy(true);
+    setUpdMsg(null);
+    setUpdCfgFieldErrs(undefined);
+    try {
+      await updateInstance(det.name, {
+        version: chosenUpdate.version,
+        rightsSha256: chosenUpdate.rightsSha256,
+        config: !chosenUpdate.configValid && chosenUpdate.configSchema ? (updConfigDraft ?? det.config) : undefined,
+        secrets: Object.keys(secrets).length > 0 ? secrets : undefined,
+      });
+      setUpdMsg({ kind: "ok", text: `Запущено обновление до версии ${chosenUpdate.version}.` });
+      await loadOnce();
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.fields) setUpdCfgFieldErrs(err.fields);
+      setUpdMsg({ kind: "error", text: errorMessage(err) });
+    } finally {
+      setUpdBusy(false);
+    }
+  }
+
+  async function onRollback(backupId: string, version: string) {
+    if (!det) return;
+    setRbBusy(true);
+    setRbMsg(null);
+    try {
+      await rollbackInstance(det.name, backupId);
+      setRbMsg({ kind: "ok", text: `Запущен откат к версии ${version}.` });
+      await loadOnce();
+    } catch (err: unknown) {
+      setRbMsg({ kind: "error", text: errorMessage(err) });
+    } finally {
+      setRbBusy(false);
     }
   }
 
@@ -528,6 +637,154 @@ function ModuleDetailView({ name }: { name: string }) {
           ))}
         </ul>
       </section>
+
+      {updates && updates.length > 0 && chosenUpdate && (
+        <section className="card narrow">
+          <h2>Обновление</h2>
+          <form onSubmit={onUpdate}>
+            <div className="field">
+              <label htmlFor="update-version">Доступная версия</label>
+              <select
+                id="update-version"
+                disabled={updBusy || det.phase !== "ready"}
+                value={chosenUpdate.version}
+                onChange={(e) => onSelectUpdateVersion(e.target.value)}
+              >
+                {updates.map((u) => (
+                  <option key={u.version} value={u.version}>
+                    {u.version} — {u.summary}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {(chosenUpdate.diff.added.length > 0 || chosenUpdate.diff.removed.length > 0) && (
+              <div className="field">
+                <label>Изменения прав</label>
+                <ul className="rights-list">
+                  {chosenUpdate.diff.added.map((r, i) => (
+                    <li key={`add-${i}`} className="diff-add">
+                      + {r.text}
+                    </li>
+                  ))}
+                  {chosenUpdate.diff.removed.map((r, i) => (
+                    <li key={`del-${i}`} className="diff-del">
+                      − {r.text}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {chosenUpdate.needsConsent && (
+              <>
+                <p className="warn">
+                  {chosenUpdate.diff.majorBump
+                    ? "Мажорное обновление или расширение прав: подтвердите согласие перед установкой."
+                    : "Права модуля расширяются: подтвердите согласие перед установкой."}
+                </p>
+                <ul className="rights-list" style={{ marginBottom: 12 }}>
+                  {chosenUpdate.rights.map((r, i) => (
+                    <li key={i}>{r.text}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {!chosenUpdate.configValid && chosenUpdate.configSchema && (
+              <div className="field">
+                <label>Настройки для новой версии</label>
+                <SchemaForm
+                  schema={chosenUpdate.configSchema}
+                  value={updConfigDraft ?? det.config}
+                  onChange={setUpdConfigDraft}
+                  fieldErrors={updCfgFieldErrs}
+                  disabled={updBusy || det.phase !== "ready"}
+                  onJsonValidChange={setUpdJsonValid}
+                />
+              </div>
+            )}
+            {chosenUpdate.missingSecrets.map((s) => (
+              <div className="field" key={s.key}>
+                <label>{s.title}</label>
+                {s.setup && <span className="note">{s.setup}</span>}
+                <input
+                  type="password"
+                  autoComplete="off"
+                  required
+                  disabled={updBusy || det.phase !== "ready"}
+                  value={updSecDraft[s.key] ?? ""}
+                  onChange={(e) => setUpdSecDraft((prev) => ({ ...prev, [s.key]: e.target.value }))}
+                />
+              </div>
+            ))}
+            {updMsg && (
+              <p className={updMsg.kind === "ok" ? "ok" : "error"} role="alert">
+                {updMsg.text}
+              </p>
+            )}
+            <button
+              type="submit"
+              className="primary"
+              disabled={
+                updBusy ||
+                det.phase !== "ready" ||
+                (!chosenUpdate.configValid && Boolean(chosenUpdate.configSchema) && !updJsonValid)
+              }
+            >
+              {updBusy
+                ? "Запускаю обновление…"
+                : chosenUpdate.needsConsent
+                  ? "Согласен с новыми правами, обновить"
+                  : "Обновить"}
+            </button>
+          </form>
+        </section>
+      )}
+
+      {backups && backups.length > 0 && (
+        <section className="card">
+          <h2>Точки отката</h2>
+          <p className="note">Перед каждым обновлением сохраняется состояние конфигурации, базы и тома (до 3 точек).</p>
+          {rbMsg && (
+            <p className={rbMsg.kind === "ok" ? "ok" : "error"} role="alert">
+              {rbMsg.text}
+            </p>
+          )}
+          <div className="table-wrap">
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>Версия</th>
+                  <th>Создана</th>
+                  <th>Состав</th>
+                  <th>Размер</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {backups.map((b) => (
+                  <tr key={b.id}>
+                    <td>
+                      <code>{b.version}</code>
+                    </td>
+                    <td>{formatTime(b.createdAt)}</td>
+                    <td>{[b.hasDb && "БД", b.hasVolume && "том"].filter(Boolean).join(", ") || "конфиг"}</td>
+                    <td>{formatBytes(b.sizeBytes)}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        disabled={rbBusy || det.phase !== "ready"}
+                        onClick={() => void onRollback(b.id, b.version)}
+                      >
+                        Откатить к {b.version}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       <section className="card">
         <div className="row-between">
