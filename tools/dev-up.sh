@@ -15,17 +15,21 @@ gid=$(stat -c %g "$sock")
 
 label() { echo "--label alterme.install=$i --label alterme.role=$1"; }
 
-docker rm -f "$i-core" "$i-proxy" >/dev/null 2>&1 || true
-for v in core proxy nats-conf postgres-conf instances backups; do
-  docker volume create --label "alterme.install=$i" "$i-$v" >/dev/null
-done
+# Restore already created the proxy and volumes. Never remove a container
+# that appeared under the target name while the archive was being restored.
+if [ "${5:-}" != --reuse-proxy ]; then
+  docker rm -f "$i-core" "$i-proxy" >/dev/null 2>&1 || true
+  for v in core proxy nats-conf postgres-conf instances backups; do
+    docker volume create --label "alterme.install=$i" "$i-$v" >/dev/null
+  done
 
-# The proxy has no network at all and runs as nonroot with the socket's group.
-# shellcheck disable=SC2046
-docker run -d --name "$i-proxy" --restart unless-stopped $(label proxy) \
-  --network none --group-add "$gid" --read-only \
-  -v "$sock:/var/run/docker.sock" -v "$i-proxy:/run/alterme/proxy" \
-  "$image" docker-proxy --install "$i" >/dev/null
+  # The proxy has no network at all and runs as nonroot with the socket's group.
+  # shellcheck disable=SC2046
+  docker run -d --name "$i-proxy" --restart unless-stopped $(label proxy) \
+    --network none --group-add "$gid" --read-only \
+    -v "$sock:/var/run/docker.sock" -v "$i-proxy:/run/alterme/proxy" \
+    "$image" docker-proxy --install "$i" >/dev/null
+fi
 
 # The core connects itself to the installation network once it exists.
 # shellcheck disable=SC2046,SC2086
