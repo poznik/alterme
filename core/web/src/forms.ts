@@ -48,3 +48,19 @@ export function validatePasswordChange(f: PasswordChangeInput): string | null {
   if (f.next !== f.next2) return "Новые пароли не совпадают.";
   return null;
 }
+
+export type SnapshotPasswordChangeInput = {
+  currentPassword: string;
+  newPassword: string;
+  newPassword2: string;
+};
+
+/** Checks the snapshot password change form; returns the first problem or null. */
+export function validateSnapshotPasswordChange(f: SnapshotPasswordChangeInput): string | null {
+  if (f.currentPassword === "") return "Введите пароль входа.";
+  const pw = checkPassword(f.newPassword, "Новый пароль снимков");
+  if (pw) return pw;
+  if (f.newPassword !== f.newPassword2) return "Новые пароли снимков не совпадают.";
+  if (f.newPassword === f.currentPassword) return "Пароль снимков должен отличаться от пароля входа.";
+  return null;
+}

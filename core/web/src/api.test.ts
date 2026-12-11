@@ -2,14 +2,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   errorMessage,
+  fetchDeadLetters,
   fetchSession,
   parseCatalogSnapshot,
   parseCatalogVersion,
   parseComponentEvent,
   parseComponentStatus,
   parseCoreInfo,
+  parseDeadLetterItem,
+  parseInstanceBackup,
   parseInstanceDetail,
   parseSession,
+  parseSnapshotsStatus,
+  parseUpdateOption,
   request,
   setUnauthorizedHandler,
 } from "./api";
@@ -189,5 +194,116 @@ describe("catalog and instances", () => {
     for (const path of ["/ui/other/", "/ui/demo/../gate/", "//example.com/", "/ui/demo/%2e%2e/gate/"]) {
       expect(parseInstanceDetail({ ...detail, ui_pages: [{ path, title: "Блокнот" }] })).toBeNull();
     }
+  });
+});
+
+describe("updates, dead letters and snapshots", () => {
+  it("parses update options and backups", () => {
+    expect(
+      parseUpdateOption({
+        version: "2.0.0",
+        summary: "Новые поля",
+        rights: [{ kind: "bus", text: "Публикует demo.updated.v1" }],
+        rights_sha256: "deadbeef",
+        diff: {
+          added: [{ kind: "bus", text: "Публикует demo.updated.v1" }],
+          removed: [],
+          expanded: true,
+          major_bump: true,
+          same_hash: false,
+        },
+        needs_consent: true,
+        config_valid: true,
+        missing_secrets: [],
+      }),
+    ).toMatchObject({
+      version: "2.0.0",
+      needsConsent: true,
+      diff: { expanded: true, majorBump: true, sameHash: false },
+    });
+
+    expect(
+      parseInstanceBackup({
+        id: "01ABCDEF",
+        version: "1.1.0",
+        has_db: true,
+        has_volume: true,
+        size_bytes: 2048,
+        created_at: "2026-12-11T10:00:00Z",
+      }),
+    ).toEqual({
+      id: "01ABCDEF",
+      version: "1.1.0",
+      hasDb: true,
+      hasVolume: true,
+      sizeBytes: 2048,
+      createdAt: "2026-12-11T10:00:00Z",
+    });
+  });
+
+  it("parses dead letters and forwards filters", async () => {
+    const raw = {
+      seq: 7,
+      id: "ev-1",
+      type: "probe.pinged.v1",
+      source: "alterme://probe-a",
+      instance: "probe-a",
+      time: "2026-12-11T10:00:00Z",
+      stored_at: "2026-12-11T10:00:05Z",
+      spheres: ["work"],
+      subject: "evt.probe.pinged.v1.probe-a",
+      stream: "EVT_probe",
+      stream_seq: 12,
+      consumer: "c-probe-b",
+      deliveries: 5,
+      reason: "max_deliveries",
+      error: "handler failed",
+    };
+    expect(parseDeadLetterItem(raw)).toMatchObject({
+      seq: 7,
+      streamSeq: 12,
+      storedAt: "2026-12-11T10:00:05Z",
+      spheres: ["work"],
+    });
+
+    const fetchMock = vi.fn().mockResolvedValue(reply(200, { items: [raw] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const items = await fetchDeadLetters({ instance: "probe-a", reason: "envelope", limit: 25 });
+    expect(items).toHaveLength(1);
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/dead-letters?instance=probe-a&reason=envelope&limit=25");
+  });
+
+  it("parses snapshots status", () => {
+    expect(
+      parseSnapshotsStatus({
+        snapshots: [
+          {
+            id: "snap-1",
+            filename: "alterme-snapshot-1.tar",
+            kind: "manual",
+            size_bytes: 4096,
+            key_fingerprint: "fp1",
+            created_at: "2026-12-11T03:00:00Z",
+          },
+        ],
+        settings: { enabled: true, hour_utc: 3, keep: 7, last_auto_at: "2026-12-11T03:00:00Z" },
+        running: false,
+        current_key_fingerprint: "fp2",
+      }),
+    ).toEqual({
+      snapshots: [
+        {
+          id: "snap-1",
+          filename: "alterme-snapshot-1.tar",
+          kind: "manual",
+          sizeBytes: 4096,
+          keyFingerprint: "fp1",
+          createdAt: "2026-12-11T03:00:00Z",
+        },
+      ],
+      settings: { enabled: true, hourUtc: 3, keep: 7, lastAutoAt: "2026-12-11T03:00:00Z" },
+      running: false,
+      currentKeyFingerprint: "fp2",
+    });
   });
 });

@@ -43,7 +43,7 @@ jobs:
             echo "core=$(match "$ci|^core/(cmd|internal)/|^core/go\.(mod|sum)$")"
             echo "web=$(match "$ci|^core/web/")"
             echo "sdk=$(match "$ci|^sdk/|^contracts/|^modules/demo/|^tools/test-(nats|demo)\.sh$|^core/internal/system/images\.go$")"
-            echo "image=$(match "$ci|^core/|^sdk/python/src/|^contracts/|^modules/demo/|^tools/(smoke-core|acceptance|dev-up|dev-down)\.sh$|^tools/catalog\.py$|^tools/acceptance/")"
+            echo "image=$(match "$ci|^core/|^sdk/python/src/|^contracts/|^modules/demo/|^tools/(smoke-core|acceptance|dev-up|dev-down|dev-restore)\.sh$|^tools/catalog\.py$|^tools/acceptance/")"
           } | tee -a "$GITHUB_OUTPUT"
 
   core:

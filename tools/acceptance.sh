@@ -29,11 +29,13 @@ cleanup() {
   fi
   docker rm -f "$reg_name" >/dev/null 2>&1 || true
   "$here/dev-down.sh" "$i" --volumes >/dev/null 2>&1 || true
+  "$here/dev-down.sh" alterme-restore --volumes >/dev/null 2>&1 || true
   rm -rf "$tmpdir"
 }
 trap cleanup EXIT
 docker rm -f "$reg_name" >/dev/null 2>&1 || true
 "$here/dev-down.sh" "$i" --volumes >/dev/null 2>&1 || true
+"$here/dev-down.sh" alterme-restore --volumes >/dev/null 2>&1 || true
 
 fail() {
   echo "FAIL: $*"
@@ -306,6 +308,10 @@ delete_instance() {
 # The demo depends on probe-a for real SDK calls and probe-b for the test places.
 # shellcheck source=tools/acceptance/demo.sh
 . "$here/acceptance/demo.sh"
+
+# Step 8: updates, rollback, dead letters and encrypted snapshots.
+# shellcheck source=tools/acceptance/step8.sh
+. "$here/acceptance/step8.sh"
 
 # 6. Stop, start, logs, delete.
 curl -ksf -b "$jar" -X POST "$base/api/instances/probe-a/stop" >/dev/null

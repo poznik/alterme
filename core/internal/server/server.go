@@ -42,6 +42,10 @@ type Config struct {
 	Catalog Catalog
 	// Instances manages module instances; nil disables module operations.
 	Instances Instances
+	// DeadLetters manages JetStream dead letters; nil disables DLQ operations.
+	DeadLetters DeadLetters
+	// Snapshots manages encrypted installation snapshots; nil disables snapshots.
+	Snapshots Snapshots
 	// UIPort is the public HTTPS port of the UI proxy (:8444 by default); 0 disables the link.
 	UIPort int
 }
@@ -71,6 +75,7 @@ func New(cfg Config) http.Handler {
 	mux.Handle("POST /api/logout", h.requireSession(h.logout))
 	mux.Handle("POST /api/logout-all", h.requireSession(h.logoutAll))
 	mux.Handle("POST /api/password", h.requireSession(h.password))
+	mux.Handle("POST /api/snapshot-password", h.requireSession(h.snapshotPassword))
 	mux.Handle("GET /api/core", h.requireSession(h.core))
 	mux.Handle("GET /api/components", h.requireSession(h.components))
 	mux.Handle("GET /api/components/events", h.requireSession(h.componentEvents))
@@ -80,6 +85,10 @@ func New(cfg Config) http.Handler {
 	mux.Handle("GET /api/instances", h.requireSession(h.instancesList))
 	mux.Handle("POST /api/instances", h.requireSession(h.instancesInstall))
 	mux.Handle("GET /api/instances/{name}", h.requireSession(h.instanceGet))
+	mux.Handle("GET /api/instances/{name}/updates", h.requireSession(h.instanceUpdates))
+	mux.Handle("POST /api/instances/{name}/update", h.requireSession(h.instanceUpdate))
+	mux.Handle("GET /api/instances/{name}/backups", h.requireSession(h.instanceBackups))
+	mux.Handle("POST /api/instances/{name}/rollback", h.requireSession(h.instanceRollback))
 	mux.Handle("PUT /api/instances/{name}/config", h.requireSession(h.instanceConfig))
 	mux.Handle("PUT /api/instances/{name}/secrets", h.requireSession(h.instanceSecrets))
 	mux.Handle("PUT /api/instances/{name}/service-spheres", h.requireSession(h.instanceServiceSpheres))
@@ -87,6 +96,14 @@ func New(cfg Config) http.Handler {
 	mux.Handle("POST /api/instances/{name}/stop", h.requireSession(h.instanceStop))
 	mux.Handle("DELETE /api/instances/{name}", h.requireSession(h.instanceRemove))
 	mux.Handle("GET /api/instances/{name}/logs", h.requireSession(h.instanceLogs))
+	mux.Handle("GET /api/dead-letters", h.requireSession(h.deadLettersList))
+	mux.Handle("POST /api/dead-letters/{seq}/retry", h.requireSession(h.deadLetterRetry))
+	mux.Handle("DELETE /api/dead-letters/{seq}", h.requireSession(h.deadLetterDiscard))
+	mux.Handle("GET /api/snapshots", h.requireSession(h.snapshotsList))
+	mux.Handle("POST /api/snapshots", h.requireSession(h.snapshotsCreate))
+	mux.Handle("PUT /api/snapshots/settings", h.requireSession(h.snapshotsSettings))
+	mux.Handle("GET /api/snapshots/{id}/download", h.requireSession(h.snapshotDownload))
+	mux.Handle("DELETE /api/snapshots/{id}", h.requireSession(h.snapshotDelete))
 	mux.Handle("/api/", h.requireSession(func(w http.ResponseWriter, _ *http.Request, _ session) {
 		writeError(w, http.StatusNotFound, "not_found", "Нет такого метода.")
 	}))

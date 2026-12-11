@@ -367,3 +367,53 @@ func RightsHash(lines []Line) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
+
+// RightsDiff describes how consent rights changed between two versions of a module.
+type RightsDiff struct {
+	Added     []Line `json:"added"`
+	Removed   []Line `json:"removed"`
+	Expanded  bool   `json:"expanded"`
+	MajorBump bool   `json:"major_bump"`
+	SameHash  bool   `json:"same_hash"`
+}
+
+// NeedsConsent reports whether updating from oldM to newM requires explicit operator consent.
+func (d RightsDiff) NeedsConsent() bool {
+	return d.Expanded || d.MajorBump
+}
+
+// DiffRights compares the consent lines and major versions of oldM and newM.
+func DiffRights(oldM, newM *Manifest) RightsDiff {
+	oldLines := Consent(oldM)
+	newLines := Consent(newM)
+	oldSet := make(map[Line]bool, len(oldLines))
+	for _, l := range oldLines {
+		oldSet[l] = true
+	}
+	newSet := make(map[Line]bool, len(newLines))
+	for _, l := range newLines {
+		newSet[l] = true
+	}
+	added := []Line{}
+	for _, l := range newLines {
+		if !oldSet[l] {
+			added = append(added, l)
+		}
+	}
+	removed := []Line{}
+	for _, l := range oldLines {
+		if !newSet[l] {
+			removed = append(removed, l)
+		}
+	}
+	oldMaj, err1 := MajorVersion(oldM.Version)
+	newMaj, err2 := MajorVersion(newM.Version)
+	majorBump := err1 == nil && err2 == nil && newMaj > oldMaj
+	return RightsDiff{
+		Added:     added,
+		Removed:   removed,
+		Expanded:  len(added) > 0,
+		MajorBump: majorBump,
+		SameHash:  RightsHash(oldLines) == RightsHash(newLines),
+	}
+}

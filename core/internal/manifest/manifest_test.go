@@ -276,3 +276,55 @@ func TestGateRightsAndPermissions(t *testing.T) {
 		t.Fatalf("gate subscribe rights: %v", gatePerms.Subscribe)
 	}
 }
+
+func TestBackupHelpersAndSemverAndDiffRights(t *testing.T) {
+	m1 := mustYAML(t, "demo", "storage: {volume: true, database: true}\nbackup: [volume]\n")
+	if !m1.BackupVolume() || m1.BackupDatabase() {
+		t.Fatalf("backup helpers = vol:%v db:%v", m1.BackupVolume(), m1.BackupDatabase())
+	}
+	m2 := mustYAML(t, "demo", "storage: {volume: true, database: true}\nbackup: [volume, database]\n")
+	if !m2.BackupVolume() || !m2.BackupDatabase() {
+		t.Fatalf("backup helpers m2 = vol:%v db:%v", m2.BackupVolume(), m2.BackupDatabase())
+	}
+
+	for _, tc := range []struct {
+		a, b string
+		want int
+	}{
+		{"1.0.0", "1.1.0", -1},
+		{"1.1.0", "2.0.0", -1},
+		{"1.10.0", "1.2.0", 1},
+		{"2.0.0-rc.1", "2.0.0", -1},
+		{"1.0.0", "1.0.0", 0},
+	} {
+		got, err := CompareSemver(tc.a, tc.b)
+		if err != nil || got != tc.want {
+			t.Errorf("CompareSemver(%q, %q) = %d, %v (want %d)", tc.a, tc.b, got, err, tc.want)
+		}
+	}
+
+	v10 := mustYAML(t, "demo", "provides:\n  events: [demo.created.v1]\n")
+	v11 := mustYAML(t, "demo", "provides:\n  events: [demo.created.v1]\n")
+	v11.Version = "1.1.0"
+	d1 := DiffRights(v10, v11)
+	if d1.NeedsConsent() || !d1.SameHash || len(d1.Added) != 0 {
+		t.Fatalf("1.0->1.1 diff = %+v", d1)
+	}
+
+	v20 := mustYAML(t, "demo", "provides:\n  events: [demo.created.v1, demo.updated.v1]\n")
+	v20.Version = "2.0.0"
+	d2 := DiffRights(v11, v20)
+	if !d2.NeedsConsent() || !d2.Expanded || !d2.MajorBump || len(d2.Added) != 1 {
+		t.Fatalf("1.1->2.0 diff = %+v", d2)
+	}
+
+	// Narrowing rights within same major version does not require re-consent.
+	v12 := mustYAML(t, "demo", "provides:\n  events: [demo.created.v1]\n")
+	v12.Version = "1.2.0"
+	v12Wide := mustYAML(t, "demo", "provides:\n  events: [demo.created.v1, demo.updated.v1]\n")
+	v12Wide.Version = "1.1.0"
+	d3 := DiffRights(v12Wide, v12)
+	if d3.NeedsConsent() || d3.Expanded || len(d3.Removed) != 1 {
+		t.Fatalf("narrowing diff = %+v", d3)
+	}
+}

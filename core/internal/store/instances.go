@@ -72,31 +72,42 @@ const (
 	DesiredStopped = "stopped"
 )
 
+// Instance operation states.
+const (
+	OpNone        = ""
+	OpUpdating    = "updating"
+	OpRollingBack = "rolling_back"
+)
+
 // Instance is an installed module.
 type Instance struct {
-	Name         string
-	Module       string
-	Version      string
-	Manifest     []byte // JSON from the index
-	Phase        string
-	Desired      string
-	Config       []byte // JSON object
-	RightsSHA256 string
-	ConsentedAt  time.Time
-	DBPassword   []byte
-	ProxyKey     []byte `json:"-"`
-	CreatedAt    time.Time
+	Name            string
+	Module          string
+	Version         string
+	Manifest        []byte // JSON from the index
+	Phase           string
+	Desired         string
+	Config          []byte // JSON object
+	RightsSHA256    string
+	ConsentedAt     time.Time
+	DBPassword      []byte
+	ProxyKey        []byte `json:"-"`
+	Op              string
+	PendingRestored bool
+	CreatedAt       time.Time
 }
 
 const instanceCols = `name, module, version, manifest, phase, desired, config, rights_sha256,
-	consented_at, db_password, proxy_key, created_at`
+	consented_at, db_password, proxy_key, op, pending_restored, created_at`
 
 func scanInstance(row scanner) (Instance, error) {
 	var in Instance
 	var consented, created int64
+	var pending int
 	err := row.Scan(&in.Name, &in.Module, &in.Version, &in.Manifest, &in.Phase, &in.Desired, &in.Config,
-		&in.RightsSHA256, &consented, &in.DBPassword, &in.ProxyKey, &created)
+		&in.RightsSHA256, &consented, &in.DBPassword, &in.ProxyKey, &in.Op, &pending, &created)
 	in.ConsentedAt, in.CreatedAt = fromUnix(consented), fromUnix(created)
+	in.PendingRestored = pending != 0
 	return in, err
 }
 
@@ -117,9 +128,9 @@ func (s *Store) AddInstance(ctx context.Context, in Instance, secrets map[string
 	if n > 0 {
 		return ErrExists
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO instances (`+instanceCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err = tx.ExecContext(ctx, `INSERT INTO instances (`+instanceCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		in.Name, in.Module, in.Version, in.Manifest, in.Phase, in.Desired, in.Config, in.RightsSHA256,
-		unix(in.ConsentedAt), in.DBPassword, in.ProxyKey, unix(in.CreatedAt))
+		unix(in.ConsentedAt), in.DBPassword, in.ProxyKey, in.Op, boolInt(in.PendingRestored), unix(in.CreatedAt))
 	if err != nil {
 		return fmt.Errorf("store: add instance: %w", err)
 	}
@@ -274,6 +285,163 @@ func (s *Store) PutInstanceSecrets(ctx context.Context, name string, secrets map
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: put secrets: %w", err)
+	}
+	return nil
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// SetInstanceOp sets the maintenance operation on an instance.
+func (s *Store) SetInstanceOp(ctx context.Context, name, op string) error {
+	return s.updateInstance(ctx, name, "op = ?", op)
+}
+
+// ClearAllInstanceOps resets any interrupted maintenance operations at startup.
+func (s *Store) ClearAllInstanceOps(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx, "UPDATE instances SET op = '' WHERE op != ''")
+	if err != nil {
+		return 0, fmt.Errorf("store: clear instance ops: %w", err)
+	}
+	return res.RowsAffected()
+}
+
+// SetInstancePendingRestored updates the pending_restored flag of an instance.
+func (s *Store) SetInstancePendingRestored(ctx context.Context, name string, pending bool) error {
+	return s.updateInstance(ctx, name, "pending_restored = ?", boolInt(pending))
+}
+
+// MarkAllReadyPendingRestored marks all ready instances as needing a restored signal.
+func (s *Store) MarkAllReadyPendingRestored(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: mark pending restored: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, "DELETE FROM instances WHERE phase IN ('installing', 'removing')"); err != nil {
+		return fmt.Errorf("store: mark pending restored: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE instances SET op = '', pending_restored = 1 WHERE phase = 'ready'"); err != nil {
+		return fmt.Errorf("store: mark pending restored: %w", err)
+	}
+	return tx.Commit()
+}
+
+// ApplyInstanceState atomically updates an instance's version, manifest, config,
+// consent, passwords, op, and secrets (used by update and rollback).
+func (s *Store) ApplyInstanceState(ctx context.Context, in Instance, secrets map[string][]byte, now time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: apply instance state: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE instances SET version = ?, manifest = ?, config = ?, rights_sha256 = ?,
+		 consented_at = ?, db_password = ?, proxy_key = ?, op = ? WHERE name = ?`,
+		in.Version, in.Manifest, in.Config, in.RightsSHA256,
+		unix(in.ConsentedAt), in.DBPassword, in.ProxyKey, in.Op, in.Name)
+	if err != nil {
+		return fmt.Errorf("store: apply instance state: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM instance_secrets WHERE instance = ?", in.Name); err != nil {
+		return fmt.Errorf("store: clear instance secrets: %w", err)
+	}
+	for k, v := range secrets {
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO instance_secrets (instance, key, value, updated_at) VALUES (?, ?, ?, ?)",
+			in.Name, k, v, unix(now)); err != nil {
+			return fmt.Errorf("store: apply instance secret: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+// InstanceBackup is a saved rollback point taken before an instance update.
+type InstanceBackup struct {
+	ID             string
+	Instance       string
+	Module         string
+	Version        string
+	Manifest       []byte
+	Config         []byte
+	Secrets        []byte // JSON map[string]string
+	RightsSHA256   string
+	ConsentedAt    time.Time
+	ServiceSpheres string // JSON array
+	HasDB          bool
+	HasVolume      bool
+	SizeBytes      int64
+	CreatedAt      time.Time
+}
+
+const instanceBackupCols = `id, instance, module, version, manifest, config, secrets, rights_sha256,
+	consented_at, service_spheres, has_db, has_volume, size_bytes, created_at`
+
+func scanInstanceBackup(row scanner) (InstanceBackup, error) {
+	var b InstanceBackup
+	var consented, created int64
+	var hasDB, hasVol int
+	err := row.Scan(&b.ID, &b.Instance, &b.Module, &b.Version, &b.Manifest, &b.Config, &b.Secrets,
+		&b.RightsSHA256, &consented, &b.ServiceSpheres, &hasDB, &hasVol, &b.SizeBytes, &created)
+	b.ConsentedAt, b.CreatedAt = fromUnix(consented), fromUnix(created)
+	b.HasDB, b.HasVolume = hasDB != 0, hasVol != 0
+	return b, err
+}
+
+// AddInstanceBackup stores a rollback point for an instance.
+func (s *Store) AddInstanceBackup(ctx context.Context, b InstanceBackup) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO instance_backups (`+instanceBackupCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		b.ID, b.Instance, b.Module, b.Version, b.Manifest, b.Config, b.Secrets, b.RightsSHA256,
+		unix(b.ConsentedAt), b.ServiceSpheres, boolInt(b.HasDB), boolInt(b.HasVolume), b.SizeBytes, unix(b.CreatedAt))
+	if err != nil {
+		return fmt.Errorf("store: add instance backup: %w", err)
+	}
+	return nil
+}
+
+// InstanceBackups lists rollback points of an instance, newest first.
+func (s *Store) InstanceBackups(ctx context.Context, instance string) ([]InstanceBackup, error) {
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT "+instanceBackupCols+" FROM instance_backups WHERE instance = ? ORDER BY created_at DESC, id DESC", instance)
+	if err != nil {
+		return nil, fmt.Errorf("store: instance backups: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []InstanceBackup
+	for rows.Next() {
+		b, err := scanInstanceBackup(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: instance backups: %w", err)
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// InstanceBackup returns one rollback point of an instance.
+func (s *Store) InstanceBackup(ctx context.Context, instance, id string) (InstanceBackup, error) {
+	b, err := scanInstanceBackup(s.db.QueryRowContext(ctx,
+		"SELECT "+instanceBackupCols+" FROM instance_backups WHERE instance = ? AND id = ?", instance, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return b, ErrNotFound
+	}
+	if err != nil {
+		return b, fmt.Errorf("store: instance backup: %w", err)
+	}
+	return b, nil
+}
+
+// DeleteInstanceBackup removes one rollback point row by id.
+func (s *Store) DeleteInstanceBackup(ctx context.Context, id string) error {
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM instance_backups WHERE id = ?", id); err != nil {
+		return fmt.Errorf("store: delete instance backup: %w", err)
 	}
 	return nil
 }

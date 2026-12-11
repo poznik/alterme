@@ -68,19 +68,7 @@ func (n *NATS) Apply(ctx context.Context) error {
 	if !sys.IsConnected() {
 		return errors.New("шина недоступна")
 	}
-	n.mu.Lock()
-	n.dirty = true // reload even if the file is the same: an earlier reload may have failed
-	n.mu.Unlock()
-	if err := n.Prepare(ctx, true); err != nil {
-		return err
-	}
-	n.mu.Lock()
-	dirty := n.dirty
-	n.mu.Unlock()
-	if dirty {
-		return errors.New("настройки шины не перечитаны")
-	}
-	return nil
+	return n.prepare(ctx, true, true)
 }
 
 // Core is the connection of the core to the bus, as user core.
@@ -133,6 +121,10 @@ func (n *NATS) Spec() container.CreateRequest {
 // Prepare writes nats.conf from the database and reloads a running server
 // whose file changed.
 func (n *NATS) Prepare(ctx context.Context, running bool) error {
+	return n.prepare(ctx, running, false)
+}
+
+func (n *NATS) prepare(ctx context.Context, running, forceReload bool) error {
 	n.apply.Lock()
 	defer n.apply.Unlock()
 	users, err := natsconf.EnsureUsers(ctx, n.st, n.sup.cfg.Now())
@@ -152,13 +144,19 @@ func (n *NATS) Prepare(ctx context.Context, running bool) error {
 	}
 	n.mu.Lock()
 	n.users = users
-	if changed && running {
+	if (changed || forceReload) && running {
 		n.dirty = true
 	}
 	dirty, sys := n.dirty, n.sys
 	n.mu.Unlock()
 
-	if !dirty || !running || sys == nil || !sys.IsConnected() {
+	if !dirty || !running {
+		return nil
+	}
+	if sys == nil || !sys.IsConnected() {
+		if forceReload {
+			return errors.New("настройки шины не перечитаны")
+		}
 		return nil
 	}
 	if err := natsconf.Reload(ctx, sys); err != nil {

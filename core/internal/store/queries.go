@@ -304,3 +304,144 @@ func (s *Store) SnapshotKey(ctx context.Context) (SnapshotKey, error) {
 	k.CreatedAt = fromUnix(created)
 	return k, nil
 }
+
+// UpdateSnapshotKey replaces the stored snapshot public key.
+func (s *Store) UpdateSnapshotKey(ctx context.Context, key SnapshotKey) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE snapshot_key SET public_key = ?, kdf = ?, created_at = ? WHERE id = 1`,
+		key.PublicKey, key.KDF, unix(key.CreatedAt))
+	if err != nil {
+		return fmt.Errorf("store: update snapshot key: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ClearSessions removes every browser session (used after restoring a snapshot).
+func (s *Store) ClearSessions(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM sessions"); err != nil {
+		return fmt.Errorf("store: clear sessions: %w", err)
+	}
+	return nil
+}
+
+// SnapshotSettings holds the automatic snapshot schedule and retention.
+type SnapshotSettings struct {
+	Enabled    bool
+	HourUTC    int
+	Keep       int
+	LastAutoAt time.Time
+}
+
+// SnapshotSettings returns the stored snapshot schedule and retention.
+func (s *Store) SnapshotSettings(ctx context.Context) (SnapshotSettings, error) {
+	var out SnapshotSettings
+	var enabled int
+	var last int64
+	err := s.db.QueryRowContext(ctx,
+		"SELECT enabled, hour_utc, keep, last_auto_at FROM snapshot_settings WHERE id = 1").
+		Scan(&enabled, &out.HourUTC, &out.Keep, &last)
+	if err != nil {
+		return out, fmt.Errorf("store: snapshot settings: %w", err)
+	}
+	out.Enabled = enabled != 0
+	if last > 0 {
+		out.LastAutoAt = fromUnix(last)
+	}
+	return out, nil
+}
+
+// UpdateSnapshotSettings saves schedule and retention settings.
+func (s *Store) UpdateSnapshotSettings(ctx context.Context, enabled bool, hourUTC, keep int) error {
+	en := 0
+	if enabled {
+		en = 1
+	}
+	if _, err := s.db.ExecContext(ctx,
+		"UPDATE snapshot_settings SET enabled = ?, hour_utc = ?, keep = ? WHERE id = 1",
+		en, hourUTC, keep); err != nil {
+		return fmt.Errorf("store: update snapshot settings: %w", err)
+	}
+	return nil
+}
+
+// SetLastAutoSnapshot records when the last scheduled snapshot ran.
+func (s *Store) SetLastAutoSnapshot(ctx context.Context, at time.Time) error {
+	if _, err := s.db.ExecContext(ctx,
+		"UPDATE snapshot_settings SET last_auto_at = ? WHERE id = 1", unix(at)); err != nil {
+		return fmt.Errorf("store: set last auto snapshot: %w", err)
+	}
+	return nil
+}
+
+// Snapshot describes a saved encrypted installation snapshot archive.
+type Snapshot struct {
+	ID             string
+	Filename       string
+	Kind           string
+	SizeBytes      int64
+	KeyFingerprint string
+	CreatedAt      time.Time
+}
+
+// AddSnapshot stores metadata of a created snapshot.
+func (s *Store) AddSnapshot(ctx context.Context, sn Snapshot) error {
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO snapshots (id, filename, kind, size_bytes, key_fingerprint, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		sn.ID, sn.Filename, sn.Kind, sn.SizeBytes, sn.KeyFingerprint, unix(sn.CreatedAt)); err != nil {
+		return fmt.Errorf("store: add snapshot: %w", err)
+	}
+	return nil
+}
+
+// Snapshots lists saved snapshots, newest first.
+func (s *Store) Snapshots(ctx context.Context) ([]Snapshot, error) {
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT id, filename, kind, size_bytes, key_fingerprint, created_at FROM snapshots ORDER BY created_at DESC, id DESC")
+	if err != nil {
+		return nil, fmt.Errorf("store: snapshots: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Snapshot
+	for rows.Next() {
+		var sn Snapshot
+		var at int64
+		if err := rows.Scan(&sn.ID, &sn.Filename, &sn.Kind, &sn.SizeBytes, &sn.KeyFingerprint, &at); err != nil {
+			return nil, fmt.Errorf("store: snapshots: %w", err)
+		}
+		sn.CreatedAt = fromUnix(at)
+		out = append(out, sn)
+	}
+	return out, rows.Err()
+}
+
+// Snapshot returns one snapshot by id or ErrNotFound.
+func (s *Store) Snapshot(ctx context.Context, id string) (Snapshot, error) {
+	var sn Snapshot
+	var at int64
+	err := s.db.QueryRowContext(ctx,
+		"SELECT id, filename, kind, size_bytes, key_fingerprint, created_at FROM snapshots WHERE id = ?", id).
+		Scan(&sn.ID, &sn.Filename, &sn.Kind, &sn.SizeBytes, &sn.KeyFingerprint, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return sn, ErrNotFound
+	}
+	if err != nil {
+		return sn, fmt.Errorf("store: snapshot: %w", err)
+	}
+	sn.CreatedAt = fromUnix(at)
+	return sn, nil
+}
+
+// DeleteSnapshot deletes a snapshot record by id.
+func (s *Store) DeleteSnapshot(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, "DELETE FROM snapshots WHERE id = ?", id)
+	if err != nil {
+		return fmt.Errorf("store: delete snapshot: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}

@@ -408,6 +408,38 @@ func TestLogoutAndPasswordChange(t *testing.T) {
 	}
 }
 
+func TestChangeSnapshotPassword(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	acc, _ := f.register(t)
+
+	if err := f.svc.ChangeSnapshotPassword(ctx, acc, "wrong password!", "brand new snapshot pass"); !errors.Is(err, ErrBadPassword) {
+		t.Fatalf("wrong login password = %v", err)
+	}
+	var ve *ValidationError
+	if err := f.svc.ChangeSnapshotPassword(ctx, acc, alicePassword, "short"); !errors.As(err, &ve) || ve.Code != "snapshot_password_too_short" {
+		t.Fatalf("short snapshot password = %v", err)
+	}
+	if err := f.svc.ChangeSnapshotPassword(ctx, acc, alicePassword, alicePassword); !errors.As(err, &ve) || ve.Code != "same_passwords" {
+		t.Fatalf("same passwords = %v", err)
+	}
+	const nextSnap = "brand new snapshot passphrase"
+	if err := f.svc.ChangeSnapshotPassword(ctx, acc, alicePassword, nextSnap); err != nil {
+		t.Fatalf("change snapshot password: %v", err)
+	}
+	key, err := f.st.SnapshotKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHasher(testParams, 1)
+	if ok, err := CheckSnapshotPassword(ctx, h, SnapshotKey{PublicKey: key.PublicKey, KDF: key.KDF}, nextSnap); !ok || err != nil {
+		t.Fatalf("new snapshot password failed: %v, %v", ok, err)
+	}
+	if ok, _ := CheckSnapshotPassword(ctx, h, SnapshotKey{PublicKey: key.PublicKey, KDF: key.KDF}, aliceSnapshotPwd); ok {
+		t.Fatal("old snapshot password still matches")
+	}
+}
+
 func TestPruneSessions(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)

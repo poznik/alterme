@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { validatePasswordChange, validateSetup, type SetupInput } from "./forms";
+import {
+  validatePasswordChange,
+  validateSetup,
+  validateSnapshotPasswordChange,
+  type SetupInput,
+} from "./forms";
 
 const good: SetupInput = {
   code: "abcd-efgh-jkmn-pqrs",
@@ -55,5 +60,22 @@ describe("validatePasswordChange", () => {
     expect(validatePasswordChange({ current: "", next, next2: next })).toMatch(/текущий/);
     expect(validatePasswordChange({ current: "x", next: "short", next2: "short" })).toMatch(/Новый пароль/);
     expect(validatePasswordChange({ current: "x", next, next2: next + "!" })).toMatch(/не совпадают/);
+  });
+});
+
+describe("validateSnapshotPasswordChange", () => {
+  it("checks current password, length, repeat and difference from login password", () => {
+    const next = "a distinct snapshot passphrase";
+    expect(validateSnapshotPasswordChange({ currentPassword: "login-pw", newPassword: next, newPassword2: next })).toBeNull();
+    expect(validateSnapshotPasswordChange({ currentPassword: "", newPassword: next, newPassword2: next })).toMatch(/входа/);
+    expect(
+      validateSnapshotPasswordChange({ currentPassword: "login-pw", newPassword: "short", newPassword2: "short" }),
+    ).toMatch(/снимков/);
+    expect(
+      validateSnapshotPasswordChange({ currentPassword: "login-pw", newPassword: next, newPassword2: next + "!" }),
+    ).toMatch(/не совпадают/);
+    expect(
+      validateSnapshotPasswordChange({ currentPassword: next, newPassword: next, newPassword2: next }),
+    ).toMatch(/отличаться/);
   });
 });

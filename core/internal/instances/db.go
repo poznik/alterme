@@ -27,6 +27,11 @@ func quoteSQLString(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
+// EnsureDatabase creates or updates role/database mod_<instance> with pgvector and pg_trgm.
+func EnsureDatabase(ctx context.Context, pg Postgres, instance, pass string) error {
+	return ensureDatabase(ctx, pg, instance, pass)
+}
+
 func ensureDatabase(ctx context.Context, pg Postgres, instance, pass string) error {
 	dbName := DBName(instance)
 	ident := pgx.Identifier{dbName}.Sanitize()

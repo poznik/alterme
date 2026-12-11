@@ -9,6 +9,7 @@ const sectionsBefore = [
 
 const sectionsAfter = [
   { to: "/catalog", title: "Каталог" },
+  { to: "/dead-letters", title: "Мёртвые письма" },
   { to: "/settings", title: "Настройки" },
   { to: "/docs", title: "Документация" },
 ];

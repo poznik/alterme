@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,9 +19,11 @@ import (
 
 	"github.com/poznik/alterme/core/internal/auth"
 	"github.com/poznik/alterme/core/internal/catalog"
+	"github.com/poznik/alterme/core/internal/dlq"
 	"github.com/poznik/alterme/core/internal/gate"
 	"github.com/poznik/alterme/core/internal/instances"
 	"github.com/poznik/alterme/core/internal/manifest"
+	"github.com/poznik/alterme/core/internal/snapshot"
 	"github.com/poznik/alterme/core/internal/store"
 	"github.com/poznik/alterme/core/internal/system"
 )
@@ -435,6 +438,13 @@ func (f *fakeCatalogSvc) Find(id, version string) (*manifest.Manifest, bool) {
 	return nil, false
 }
 
+func (f *fakeCatalogSvc) Versions(id string) []*manifest.Manifest {
+	if id == f.mod.ID {
+		return []*manifest.Manifest{f.mod}
+	}
+	return nil
+}
+
 type fakeInstancesSvc struct {
 	installed  bool
 	restarted  bool
@@ -517,6 +527,105 @@ func (f *fakeInstancesSvc) Logs(_ context.Context, name string, tail int) (strin
 	}
 	f.lastTail = tail
 	return "line1\nline2\n", nil
+}
+
+func (f *fakeInstancesSvc) AvailableUpdates(context.Context, string) ([]instances.UpdateOption, error) {
+	return []instances.UpdateOption{{Version: "1.1.0", NeedsConsent: false, ConfigValid: true}}, nil
+}
+
+func (f *fakeInstancesSvc) Update(_ context.Context, name string, req instances.UpdateRequest) (instances.Summary, error) {
+	if req.RightsSHA256 == "stale" {
+		return instances.Summary{}, instances.ErrRightsChanged
+	}
+	if req.Version == "busy" {
+		return instances.Summary{}, instances.ErrBusy
+	}
+	return instances.Summary{Name: name, Module: "demo", Version: req.Version, Phase: "updating", Status: "updating"}, nil
+}
+
+func (f *fakeInstancesSvc) ListBackups(context.Context, string) ([]instances.BackupSummary, error) {
+	return []instances.BackupSummary{{ID: "01B", Version: "1.0.0", HasDB: true, HasVolume: true, SizeBytes: 100}}, nil
+}
+
+func (f *fakeInstancesSvc) Rollback(_ context.Context, name, _ string) (instances.Summary, error) {
+	return instances.Summary{Name: name, Module: "demo", Version: "1.0.0", Phase: "rolling_back", Status: "rolling_back"}, nil
+}
+
+type fakeDLQSvc struct {
+	retried   uint64
+	discarded uint64
+}
+
+func (f *fakeDLQSvc) List(context.Context, dlq.Filter) ([]dlq.Item, error) {
+	return []dlq.Item{{Seq: 5, ID: "01D", Type: "demo.created.v1", Source: "alterme://demo", Instance: "probe", Reason: "handler"}}, nil
+}
+
+func (f *fakeDLQSvc) Retry(_ context.Context, seq uint64) error {
+	if seq == 999 {
+		return dlq.ErrNotFound
+	}
+	f.retried = seq
+	return nil
+}
+
+func (f *fakeDLQSvc) Discard(_ context.Context, seq uint64) error {
+	if seq == 999 {
+		return dlq.ErrNotFound
+	}
+	f.discarded = seq
+	return nil
+}
+
+type fakeSnapshotsSvc struct {
+	file    string
+	deleted string
+	busy    bool
+	enabled bool
+	hour    int
+	keep    int
+}
+
+func (f *fakeSnapshotsSvc) Status(context.Context) (snapshot.StatusView, error) {
+	return snapshot.StatusView{
+		Snapshots:             []snapshot.Item{{ID: "01S", Filename: "snap.tar", Kind: "manual", SizeBytes: 4, KeyFingerprint: "fp1"}},
+		Settings:              snapshot.SettingsView{Enabled: f.enabled, HourUTC: f.hour, Keep: f.keep},
+		CurrentKeyFingerprint: "fp1",
+	}, nil
+}
+
+func (f *fakeSnapshotsSvc) UpdateSettings(_ context.Context, enabled bool, hourUTC, keep int) error {
+	if keep < 1 {
+		return snapshot.ErrBadSettings
+	}
+	f.enabled, f.hour, f.keep = enabled, hourUTC, keep
+	return nil
+}
+
+func (f *fakeSnapshotsSvc) StartCreate(context.Context, string) error {
+	if f.busy {
+		return snapshot.ErrBusy
+	}
+	return nil
+}
+
+func (f *fakeSnapshotsSvc) OpenDownload(_ context.Context, id string) (string, *os.File, int64, error) {
+	if id != "01S" {
+		return "", nil, 0, snapshot.ErrNotFound
+	}
+	fp, err := os.Open(f.file)
+	if err != nil {
+		return "", nil, 0, err
+	}
+	st, _ := fp.Stat()
+	return "snap.tar", fp, st.Size(), nil
+}
+
+func (f *fakeSnapshotsSvc) Delete(_ context.Context, id string) error {
+	if id != "01S" {
+		return snapshot.ErrNotFound
+	}
+	f.deleted = id
+	return nil
 }
 
 func TestCatalogAndInstancesAPI(t *testing.T) {
@@ -615,5 +724,90 @@ secrets:
 	}
 	if r := e.do(c, "DELETE", "/api/instances/demo", map[string]string{"confirm": "demo"}); r.status != http.StatusNoContent {
 		t.Fatalf("delete = %d", r.status)
+	}
+}
+
+func TestStep8UpdatesDeadLettersAndSnapshotsAPI(t *testing.T) {
+	snapFile := filepath.Join(t.TempDir(), "snap.tar")
+	if err := os.WriteFile(snapFile, []byte("TAR!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inst := &fakeInstancesSvc{installed: true}
+	dlqSvc := &fakeDLQSvc{}
+	snapSvc := &fakeSnapshotsSvc{file: snapFile, enabled: true, hour: 3, keep: 7}
+
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "core.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	cheap := auth.Params{Memory: 1024, Time: 1, Threads: 1}
+	svc := auth.NewService(st, auth.Config{PasswordParams: cheap, SnapshotParams: cheap})
+	srv := httptest.NewTLSServer(New(Config{
+		Version: "1.0", StartedAt: time.Now(), Auth: svc, Limiter: auth.NewLimiter(time.Now),
+		Instances: inst, DeadLetters: dlqSvc, Snapshots: snapSvc,
+	}))
+	t.Cleanup(srv.Close)
+	e := &env{srv: srv, auth: svc, t: t}
+	c := e.client()
+	e.register(c)
+
+	if r := e.do(c, "GET", "/api/instances/demo/updates", nil); r.status != http.StatusOK || len(r.body["updates"].([]any)) != 1 {
+		t.Fatalf("updates = %d %s", r.status, r.raw)
+	}
+	if r := e.do(c, "POST", "/api/instances/demo/update", map[string]any{"version": "2.0.0", "rights_sha256": "stale"}); r.status != http.StatusConflict || r.body["error"] != "rights_changed" {
+		t.Fatalf("stale update = %d %s", r.status, r.raw)
+	}
+	if r := e.do(c, "POST", "/api/instances/demo/update", map[string]any{"version": "busy"}); r.status != http.StatusConflict || r.body["error"] != "busy" {
+		t.Fatalf("busy update = %d %s", r.status, r.raw)
+	}
+	if r := e.do(c, "POST", "/api/instances/demo/update", map[string]any{"version": "1.1.0"}); r.status != http.StatusAccepted {
+		t.Fatalf("update = %d %s", r.status, r.raw)
+	}
+	if r := e.do(c, "GET", "/api/instances/demo/backups", nil); r.status != http.StatusOK || len(r.body["backups"].([]any)) != 1 {
+		t.Fatalf("backups = %d %s", r.status, r.raw)
+	}
+	if r := e.do(c, "POST", "/api/instances/demo/rollback", map[string]any{"backup_id": "01B"}); r.status != http.StatusAccepted {
+		t.Fatalf("rollback = %d %s", r.status, r.raw)
+	}
+
+	if r := e.do(c, "GET", "/api/dead-letters", nil); r.status != http.StatusOK || len(r.body["items"].([]any)) != 1 {
+		t.Fatalf("dlq list = %d %s", r.status, r.raw)
+	}
+	if r := e.do(c, "POST", "/api/dead-letters/5/retry", nil); r.status != http.StatusNoContent || dlqSvc.retried != 5 {
+		t.Fatalf("dlq retry = %d", r.status)
+	}
+	if r := e.do(c, "DELETE", "/api/dead-letters/5", nil); r.status != http.StatusNoContent || dlqSvc.discarded != 5 {
+		t.Fatalf("dlq discard = %d", r.status)
+	}
+	if r := e.do(c, "DELETE", "/api/dead-letters/999", nil); r.status != http.StatusNotFound {
+		t.Fatalf("dlq missing = %d", r.status)
+	}
+
+	if r := e.do(c, "POST", "/api/snapshot-password", map[string]string{"current_password": "wrong", "new_password": "new snapshot pass 2"}); r.status != http.StatusForbidden {
+		t.Fatalf("bad snap pw = %d", r.status)
+	}
+	if r := e.do(c, "POST", "/api/snapshot-password", map[string]string{"current_password": alicePassword, "new_password": "new snapshot pass 2"}); r.status != http.StatusNoContent {
+		t.Fatalf("change snap pw = %d %s", r.status, r.raw)
+	}
+
+	if r := e.do(c, "GET", "/api/snapshots", nil); r.status != http.StatusOK || len(r.body["snapshots"].([]any)) != 1 {
+		t.Fatalf("snapshots = %d %s", r.status, r.raw)
+	}
+	if r := e.do(c, "PUT", "/api/snapshots/settings", map[string]any{"enabled": false, "hour_utc": 5, "keep": 4}); r.status != http.StatusOK || snapSvc.keep != 4 {
+		t.Fatalf("snap settings = %d %s", r.status, r.raw)
+	}
+	if r := e.do(c, "POST", "/api/snapshots", nil); r.status != http.StatusAccepted {
+		t.Fatalf("snap create = %d", r.status)
+	}
+	snapSvc.busy = true
+	if r := e.do(c, "POST", "/api/snapshots", nil); r.status != http.StatusConflict || r.body["error"] != "busy" {
+		t.Fatalf("snap busy = %d %s", r.status, r.raw)
+	}
+	if r := e.do(c, "GET", "/api/snapshots/01S/download", nil); r.status != http.StatusOK || r.raw != "TAR!" {
+		t.Fatalf("snap download = %d %q", r.status, r.raw)
+	}
+	if r := e.do(c, "DELETE", "/api/snapshots/01S", nil); r.status != http.StatusNoContent || snapSvc.deleted != "01S" {
+		t.Fatalf("snap delete = %d", r.status)
 	}
 }

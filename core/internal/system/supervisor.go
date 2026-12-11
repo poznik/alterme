@@ -122,28 +122,34 @@ const (
 
 // Kinds of incident log entries.
 const (
-	KindCreated       = "created"
-	KindMissing       = "missing"
-	KindRecreated     = "recreated"
-	KindRestarted     = "restarted"
-	KindStarted       = "started"
-	KindExited        = "exited"
-	KindOOM           = "oom"
-	KindFailing       = "failing"
-	KindUnhealthy     = "unhealthy"
-	KindHealthy       = "healthy"
-	KindReloaded      = "reloaded"
-	KindReloadFailed  = "reload_failed"
-	KindUnavailable   = "unavailable"
-	KindAvailable     = "available"
-	KindInstalled     = "installed"
-	KindInstallFailed = "install_failed"
-	KindRemoved       = "removed"
-	KindSilent        = "silent"
-	KindConfigApplied = "config_applied"
-	KindCanaryOK      = "canary_ok"
-	KindCanaryLeak    = "canary_leak"
-	KindCanarySilent  = "canary_silent"
+	KindCreated        = "created"
+	KindMissing        = "missing"
+	KindRecreated      = "recreated"
+	KindRestarted      = "restarted"
+	KindStarted        = "started"
+	KindExited         = "exited"
+	KindOOM            = "oom"
+	KindFailing        = "failing"
+	KindUnhealthy      = "unhealthy"
+	KindHealthy        = "healthy"
+	KindReloaded       = "reloaded"
+	KindReloadFailed   = "reload_failed"
+	KindUnavailable    = "unavailable"
+	KindAvailable      = "available"
+	KindInstalled      = "installed"
+	KindInstallFailed  = "install_failed"
+	KindRemoved        = "removed"
+	KindSilent         = "silent"
+	KindConfigApplied  = "config_applied"
+	KindCanaryOK       = "canary_ok"
+	KindCanaryLeak     = "canary_leak"
+	KindCanarySilent   = "canary_silent"
+	KindUpdated        = "updated"
+	KindUpdateFailed   = "update_failed"
+	KindRolledBack     = "rolled_back"
+	KindSnapshotCreate = "snapshot_created"
+	KindSnapshotFail   = "snapshot_failed"
+	KindRestored       = "restored"
 )
 
 // DockerComponent is the name of the Docker connection in states and the log.
@@ -205,6 +211,7 @@ type Supervisor struct {
 	comps     []Component
 	docker    Status
 	states    map[string]*compState
+	suspended map[string]bool
 	coreImage atomic.Value
 
 	wake chan struct{}
@@ -219,10 +226,11 @@ func New(cfg Config) *Supervisor {
 		cfg.Now = time.Now
 	}
 	return &Supervisor{
-		cfg:    cfg,
-		docker: Status{Name: DockerComponent, State: StateUnknown, Health: HealthUnknown},
-		states: map[string]*compState{},
-		wake:   make(chan struct{}, 1),
+		cfg:       cfg,
+		docker:    Status{Name: DockerComponent, State: StateUnknown, Health: HealthUnknown},
+		states:    map[string]*compState{},
+		suspended: map[string]bool{},
+		wake:      make(chan struct{}, 1),
 	}
 }
 
@@ -359,6 +367,55 @@ func (s *Supervisor) Labels(role, component string) map[string]string {
 
 // ContainerName is the container name of a component.
 func (s *Supervisor) ContainerName(component string) string { return s.cfg.Install + "-" + component }
+
+// Install returns the installation name.
+func (s *Supervisor) Install() string { return s.cfg.Install }
+
+// BackupsVolume returns the shared backups volume name of the installation.
+func (s *Supervisor) BackupsVolume() string { return s.cfg.Install + "-backups" }
+
+// EnsureNetwork ensures the installation network exists and the core container is connected to it.
+func (s *Supervisor) EnsureNetwork(ctx context.Context) error {
+	return s.ensureNetwork(ctx)
+}
+
+func (s *Supervisor) isSuspended(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.suspended[name]
+}
+
+// Suspend pauses supervision of a component and cleanly stops its container
+// without recording an incident, for backup, snapshot, update or rollback.
+func (s *Supervisor) Suspend(ctx context.Context, name string) error {
+	s.pass.Lock()
+	defer s.pass.Unlock()
+
+	now := s.cfg.Now()
+	s.mu.Lock()
+	s.suspended[name] = true
+	if st, ok := s.states[name]; ok {
+		st.expectStop = now
+	}
+	s.mu.Unlock()
+
+	err := s.cfg.Docker.ContainerStop(ctx, s.ContainerName(name), StopTimeout)
+	if errors.Is(err, docker.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
+// Resume re-enables supervision of a component and reconciles it immediately.
+func (s *Supervisor) Resume(ctx context.Context, name string) error {
+	s.mu.Lock()
+	delete(s.suspended, name)
+	s.mu.Unlock()
+	if s.component(name) == nil {
+		return nil
+	}
+	return s.ReconcileComponent(ctx, name)
+}
 
 // Run supervises until ctx ends.
 func (s *Supervisor) Run(ctx context.Context) {
@@ -579,6 +636,9 @@ func (st *compState) set(state string, now time.Time, msg string) {
 }
 
 func (s *Supervisor) reconcileOne(ctx context.Context, c Component) error {
+	if s.isSuspended(c.Name()) {
+		return nil
+	}
 	if c.Image().Ref() == "" {
 		return errors.New("образ компонента ещё не определён")
 	}
@@ -760,6 +820,7 @@ func (s *Supervisor) create(ctx context.Context, c Component, cname string, spec
 	if nc, ok := c.(Networked); ok {
 		for _, netName := range nc.ExtraNetworks() {
 			if err := s.cfg.Docker.NetworkConnect(ctx, netName, cname); err != nil {
+				_ = s.cfg.Docker.ContainerRemove(ctx, cname, true)
 				return err
 			}
 		}
@@ -784,7 +845,7 @@ func (s *Supervisor) component(name string) Component {
 // HandleEvent records a Docker event of an installation container.
 func (s *Supervisor) HandleEvent(m events.Message) {
 	name := m.Actor.Attributes[dockerproxy.LabelComponent]
-	if s.component(name) == nil {
+	if s.component(name) == nil || s.isSuspended(name) {
 		return
 	}
 	ctx := context.Background()
@@ -868,6 +929,9 @@ func (s *Supervisor) HandleEvent(m events.Message) {
 func (s *Supervisor) CheckAll(ctx context.Context, force bool) {
 	for _, c := range s.components() {
 		name := c.Name()
+		if s.isSuspended(name) {
+			continue
+		}
 		now := s.cfg.Now()
 		grace := graceAfterRun
 		if g, ok := c.(Graced); ok {

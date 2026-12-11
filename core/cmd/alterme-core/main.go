@@ -3,14 +3,17 @@
 //	alterme-core [serve] [--listen :8443] [--ui-listen :8444] [--data /data]
 //	             [--hostnames a,b] [--install alterme]
 //	             [--docker unix:///run/alterme/proxy/docker.sock] [--run /run/alterme]
+//	             [--backups /backups]
 //	alterme-core gate [--data /data] [--run /run/alterme]
 //	alterme-core setup-code [--data /data]
+//	alterme-core restore --file <archive.tar> [--password-file <path>]
 //	alterme-core docker-proxy [--install alterme] [--listen /run/alterme/proxy/docker.sock]
 //	             [--docker /var/run/docker.sock]
 //	alterme-core version
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -25,17 +28,20 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/poznik/alterme/core/internal/auth"
 	"github.com/poznik/alterme/core/internal/catalog"
+	"github.com/poznik/alterme/core/internal/dlq"
 	"github.com/poznik/alterme/core/internal/docker"
 	"github.com/poznik/alterme/core/internal/dockerproxy"
 	"github.com/poznik/alterme/core/internal/gate"
 	"github.com/poznik/alterme/core/internal/gateui"
 	"github.com/poznik/alterme/core/internal/instances"
 	"github.com/poznik/alterme/core/internal/server"
+	"github.com/poznik/alterme/core/internal/snapshot"
 	"github.com/poznik/alterme/core/internal/store"
 	"github.com/poznik/alterme/core/internal/system"
 	"github.com/poznik/alterme/core/internal/tlscert"
@@ -72,6 +78,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "setup-code":
 		return setupCode(args, stdout, stderr)
+	case "restore":
+		return restoreCmd(args, os.Stdin, stderr)
 	case "docker-proxy":
 		logger := slog.New(slog.NewJSONHandler(stdout, nil))
 		if err := dockerProxy(args, logger); err != nil {
@@ -83,9 +91,63 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stdout, version)
 		return 0
 	default:
-		_, _ = fmt.Fprintf(stderr, "неизвестная команда %q; есть serve, gate, setup-code, docker-proxy, version\n", cmd)
+		_, _ = fmt.Fprintf(stderr, "неизвестная команда %q; есть serve, gate, setup-code, restore, docker-proxy, version\n", cmd)
 		return 2
 	}
+}
+
+func restoreCmd(args []string, stdin io.Reader, stderr io.Writer) int {
+	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	file := fs.String("file", "", "path to snapshot archive (.tar)")
+	passwordFile := fs.String("password-file", "", "file containing snapshot password (default: read from stdin)")
+	install := fs.String("install", "alterme", "installation name")
+	data := fs.String("data", "/data", "core data directory")
+	runDir := fs.String("run", "/run/alterme", "shared runtime directory")
+	backupsDir := fs.String("backups", "/backups", "backups volume mount directory")
+	dockerAddr := fs.String("docker", "unix:///run/alterme/proxy/docker.sock", "Docker socket proxy")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !validInstall(*install) {
+		_, _ = fmt.Fprintf(stderr, "недопустимое имя установки %q\n", *install)
+		return 2
+	}
+	var password string
+	if *passwordFile != "" {
+		b, err := os.ReadFile(*passwordFile)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "пароль снимков: %v\n", err)
+			return 1
+		}
+		password = strings.TrimRight(string(b), "\r\n")
+	} else {
+		line, err := bufio.NewReader(stdin).ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			_, _ = fmt.Fprintf(stderr, "чтение пароля: %v\n", err)
+			return 1
+		}
+		password = strings.TrimRight(line, "\r\n")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	logger := slog.New(slog.NewJSONHandler(stderr, nil))
+	if err := snapshot.Restore(ctx, snapshot.RestoreConfig{
+		File:       *file,
+		Password:   password,
+		Install:    *install,
+		Version:    version,
+		DataDir:    *data,
+		RunDir:     *runDir,
+		BackupsDir: *backupsDir,
+		DockerAddr: *dockerAddr,
+		Logger:     logger,
+	}); err != nil {
+		_, _ = fmt.Fprintf(stderr, "восстановление: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 func openStore(ctx context.Context, data string) (*store.Store, error) {
@@ -135,6 +197,7 @@ func serve(args []string, logger *slog.Logger) error {
 	install := fs.String("install", "alterme", "installation name: the prefix of its containers, volumes and network")
 	dockerAddr := fs.String("docker", "unix:///run/alterme/proxy/docker.sock", "Docker socket proxy; empty runs without system components")
 	runDir := fs.String("run", "/run/alterme", "directory of the volumes shared with system components")
+	backupsDir := fs.String("backups", "/backups", "directory of the backups and snapshots volume")
 	catalogSrc := fs.String("catalog", catalog.DefaultURL, "catalog index URL (https: or file:)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -190,8 +253,12 @@ func serve(args []string, logger *slog.Logger) error {
 	}
 	go cat.Run(ctx)
 
+	opLock := &sync.Mutex{}
 	var comps server.Components
 	var insts server.Instances
+	var dlqSvc server.DeadLetters
+	var snapSup snapshot.Supervisor
+	var pgHost string
 	var gateComp *system.Gate
 	var mgr *instances.Manager
 	if *dockerAddr != "" {
@@ -203,6 +270,8 @@ func serve(args []string, logger *slog.Logger) error {
 		mgr = instances.NewManager(instances.Config{
 			Install:      *install,
 			InstancesDir: filepath.Join(*runDir, "instances"),
+			BackupsDir:   *backupsDir,
+			OpLock:       opLock,
 			Docker:       d,
 			Store:        st,
 			Supervisor:   sup,
@@ -211,12 +280,28 @@ func serve(args []string, logger *slog.Logger) error {
 			Catalog:      cat,
 			Logger:       logger,
 		})
+		dlqMgr := dlq.NewManager(dlq.Config{Bus: nats, Logger: logger})
 		go sup.Run(ctx)
 		go mgr.Run(ctx)
+		go dlqMgr.Run(ctx)
 		comps = sup
 		insts = mgr
+		dlqSvc = dlqMgr
+		snapSup = sup
+		pgHost = pg.Host()
 		gateComp = gc
 	}
+	snapMgr := snapshot.NewManager(snapshot.Config{
+		Install:    *install,
+		Version:    version,
+		BackupsDir: *backupsDir,
+		PGHost:     pgHost,
+		OpLock:     opLock,
+		Store:      st,
+		Supervisor: snapSup,
+		Logger:     logger,
+	})
+	go snapMgr.Run(ctx)
 
 	tlsCfg := &tls.Config{
 		MinVersion:   tls.VersionTLS12,
@@ -225,16 +310,18 @@ func serve(args []string, logger *slog.Logger) error {
 	srv := &http.Server{
 		Addr: *listen,
 		Handler: server.New(server.Config{
-			Version:    version,
-			StartedAt:  started,
-			Web:        webui.FS(),
-			Auth:       svc,
-			Limiter:    auth.NewLimiter(time.Now),
-			Logger:     logger,
-			Components: comps,
-			Catalog:    cat,
-			Instances:  insts,
-			UIPort:     uiPort,
+			Version:     version,
+			StartedAt:   started,
+			Web:         webui.FS(),
+			Auth:        svc,
+			Limiter:     auth.NewLimiter(time.Now),
+			Logger:      logger,
+			Components:  comps,
+			Catalog:     cat,
+			Instances:   insts,
+			DeadLetters: dlqSvc,
+			Snapshots:   snapMgr,
+			UIPort:      uiPort,
 		}),
 		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: 10 * time.Second,

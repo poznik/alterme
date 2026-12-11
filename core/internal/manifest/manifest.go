@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -69,6 +70,7 @@ type Manifest struct {
 	Resources Resources `json:"resources"`
 	Network   Network   `json:"network"`
 	Storage   Storage   `json:"storage"`
+	Backup    []string  `json:"backup,omitempty"`
 	UI        *UI       `json:"ui,omitempty"`
 
 	Raw map[string]any `json:"-"`
@@ -136,6 +138,16 @@ type Network struct {
 type Storage struct {
 	Volume   bool `json:"volume,omitempty"`
 	Database bool `json:"database,omitempty"`
+}
+
+// BackupVolume reports whether the module has a volume included in backups.
+func (m *Manifest) BackupVolume() bool {
+	return m.Storage.Volume && slices.Contains(m.Backup, "volume")
+}
+
+// BackupDatabase reports whether the module has a database included in backups.
+func (m *Manifest) BackupDatabase() bool {
+	return m.Storage.Database && slices.Contains(m.Backup, "database")
 }
 
 // UI describes the module's server-rendered pages.

@@ -62,7 +62,7 @@ dt{font-weight:600}dd{margin:0}
 <body>
 <main>
 <h1>AlterMe — архитектура</h1>
-<p class="sub">Личный помощник, self-hosted. Переработка secondme. Документ живой, обновлён 10.12.2026.</p>
+<p class="sub">Личный помощник, self-hosted. Переработка secondme. Документ живой, обновлён 11.12.2026.</p>
 
 <h2>Принятые решения</h2>
 <div class="card"><table>
@@ -104,6 +104,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>10.12</td><td>Образ ядра в CI: на PR — одна сборка под amd64 и дым на ней; в <code>main</code> — дым, затем сборка под amd64 и arm64 и публикация в ghcr.io. Поломка arm64 всплывает после слияния — для кода без cgo это приемлемо; образ с упавшим дымом не публикуется.</td></tr>
 <tr><td>10.12</td><td>Экземпляры (<a href="core-instances.md">core-instances.md</a>): индекс каталога <code>catalog/index.json</code> по <code>--catalog</code>, последний удачный в SQLite; манифест читается из незапущенного контейнера, в исходниках <code>image</code> без хеша; файлы <code>/run/alterme</code> — общий том с <code>Subpath</code> на экземпляр, API Docker <code>v1.45</code>; песочница — числовой не-root пользователь образа, корень на чтение, без capabilities; интернет — сеть <code>&lt;i&gt;-internet</code> без фильтра адресов до 0б; одна внутренняя сеть; <code>provides.rpc</code> с методами и точные права без шаблонов; SDK сверяет <code>ce-source</code> с адресом; файлы — по связям; поток на тип события на 7 дней; база и роль <code>mod_&lt;экземпляр&gt;</code>; своя форма настроек и проверка на Go; нет пульса 90 с — перезапуск; удаление — всё сразу; приёмка с пробным модулем и локальным реестром.</td></tr>
 <tr><td>10.12</td><td>Вахтёр и прокси страниц (<a href="core-gate.md">core-gate.md</a>): вахтёр — системный контейнер <code>&lt;i&gt;-gate</code> (подкоманда ядра, своя SQLite <code>/data/gate.db</code>, учётка <code>gate</code>, без интернета); работает по кешу экземпляров, не встаёт при остановке ядра; права к <code>gate.v1</code> выводятся из манифеста; второй порт прокси страниц <code>--ui-listen :8444</code> с проверкой сессии, срезом cookie и HMAC-подписью <code>proxy.key</code>; стартовые сферы и <code>m_owner</code>, места вручную в 0а, служебные сферы на установке; ключ Ed25519 в базе, плановая и срочная смена; журнал выдач и отказов <code>pass_log</code> плюс <code>evt.audit.pass.v1.gate</code>; живая канарейка по <code>data.owner</code> раз в сутки через пульс <code>sys.gate.health</code>.</td></tr>
+<tr><td>11.12</td><td>Обновления, мёртвые письма и снимки (<a href="core-updates.md">core-updates.md</a>): копии томов и дампы БД через одноразовые контейнеры <code>PostgresImage</code> с <code>Subpath</code> на томе <code>&lt;i&gt;-backups</code> и чистой остановкой по одному экземпляру; обновления строго вверх по semver с diff прав и 3 точками отката; DLQ по <code>MAX_DELIVERIES</code> без тела в UI; снимки <code>.tar</code> (<code>meta.json</code> + <code>payload.tar.gz.age</code> без <code>tls/</code>) с ротацией и сменой пароля; восстановление через <code>alterme-core restore</code> с очисткой сессий и сигналом <code>restored</code>.</td></tr>
 </table></div>
 
 <h2>Структура</h2>
@@ -250,6 +251,16 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>102 <span class="tag ok">решён</span></td><td><b>Страница модуля.</b> Серверный HTML без скриптов, ограничения CSP накладывает прокси. На странице только состояние и самопроверка.</td></tr>
 <tr><td>103 <span class="tag ok">решён</span></td><td><b>Подтверждение отправителя.</b> Вахтёр связывает пропуск с открытым NKey экземпляра. SDK подписывает RPC и проверяет подпись до вызова метода. Записи demo адресные, повторы исключает БД — <a href="contracts/bus.md">шина</a>.</td></tr>
 <tr><td>104 <span class="tag ok">решён</span></td><td><b>События блокнота.</b> Изменение заметки и исходящее событие сохраняются одной транзакцией. До подтверждения JetStream модуль повторяет отправку с тем же идентификатором.</td></tr>
+<tr><td>105 <span class="tag ok">решён</span></td><td><b>Копирование томов и дампы Postgres.</b> Одноразовые контейнеры на <code>PostgresImage</code> (без <code>exec</code> в прокси) — <a href="core-updates.md">core-updates.md</a>.</td></tr>
+<tr><td>106 <span class="tag ok">решён</span></td><td><b>Том бэкапов.</b> Отдельный <code>&lt;i&gt;-backups</code> и рабочий <code>Subpath</code> <code>work-&lt;ulid&gt;</code> — <a href="core-updates.md">core-updates.md</a>.</td></tr>
+<tr><td>107 <span class="tag ok">решён</span></td><td><b>Согласованность копии.</b> Чистая остановка по одному экземпляру, <code>VACUUM INTO</code> для <code>core.db</code>, учёт <code>manifest.backup</code> — <a href="core-updates.md">core-updates.md</a>.</td></tr>
+<tr><td>108 <span class="tag ok">решён</span></td><td><b>Обновление экземпляра.</b> Строго вверх по semver, сверка образа до остановки, повторное согласие при расширении прав или мажоре — <a href="core-updates.md">core-updates.md</a>.</td></tr>
+<tr><td>109 <span class="tag ok">решён</span></td><td><b>Точки отката.</b> До 3 точек на экземпляр (манифест, настройки, секреты, БД и том) — <a href="core-updates.md">core-updates.md</a>.</td></tr>
+<tr><td>110 <span class="tag ok">решён</span></td><td><b>Мёртвые письма.</b> Перехват <code>MAX_DELIVERIES</code>, повтор и отброс, в UI только метаданные без тела — <a href="core-updates.md">core-updates.md</a>.</td></tr>
+<tr><td>111 <span class="tag ok">решён</span></td><td><b>Формат и шифрование снимка.</b> Внешний <code>tar</code> (<code>meta.json</code> + <code>payload.tar.gz.age</code> через <code>filippo.io/age</code>, без <code>tls/</code>) — <a href="core-updates.md">core-updates.md</a>.</td></tr>
+<tr><td>112 <span class="tag ok">решён</span></td><td><b>Расписание, ротация и пароль снимков.</b> Сутки, 7 копий, глобальная блокировка, смена пароля с пометкой старых — <a href="core-updates.md">core-updates.md</a>.</td></tr>
+<tr><td>113 <span class="tag ok">решён</span></td><td><b>Восстановление и <code>restored</code>.</b> <code>alterme-core restore</code>, проверка по <code>meta.json</code>, очистка сессий, <code>pending_restored</code> — <a href="core-updates.md">core-updates.md</a>.</td></tr>
+<tr><td>114 <span class="tag ok">решён</span></td><td><b>Приёмка шага 8.</b> <code>demo</code> 1.0 → 1.1 → 2.0 → откат, DLQ, снимок и чистое восстановление — <a href="core-updates.md">core-updates.md</a>.</td></tr>
 <tr><td>7 <span class="tag ok">решён</span></td><td><b>СУБД.</b> Postgres, см. решения.</td></tr>
 </table></div>
 
@@ -260,7 +271,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>3 <span class="tag ok">готово</span></td><td><b>Ядро и стек</b> — <a href="core.md">core.md</a>. Язык ядра, SDK модулей, установщик, веб-интерфейс.</td></tr>
 <tr><td>4 <span class="tag ok">готово</span></td><td><b>Переезд из secondme</b> — <a href="migration.md">migration.md</a>. Данные lake и знаний, порядок переключения.</td></tr>
 <tr><td>5 <span class="tag ok">готово</span></td><td><b>Ревизия сложности и оценка железа</b> — развилки 24–31, <a href="core.md">core.md</a>.</td></tr>
-<tr><td>6 <span class="tag open">идёт</span></td><td><b>Этап 0а: платформа для своих</b> — <a href="plan-stage0.md">план</a>. Шаги 1–7 реализованы, включая <a href="core-gate.md">вахтёра</a> и <a href="demo.md">пробный блокнот</a>. Дальше — обновления, откат и снимок установки.</td></tr>
+<tr><td>6 <span class="tag open">идёт</span></td><td><b>Этап 0а: платформа для своих</b> — <a href="plan-stage0.md">план</a>. Шаги 1–7 реализованы, включая <a href="core-gate.md">вахтёра</a> и <a href="demo.md">пробный блокнот</a>. Идёт шаг 8: <a href="core-updates.md">обновления, откат, мёртвые письма и снимок установки</a>.</td></tr>
 </table></div>
 
 <h2>Из secondme</h2>

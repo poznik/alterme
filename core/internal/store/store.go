@@ -55,6 +55,14 @@ func Open(ctx context.Context, path string) (*Store, error) {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
+// BackupTo writes an atomic consistent snapshot of the SQLite database to destPath.
+func (s *Store) BackupTo(ctx context.Context, destPath string) error {
+	if _, err := s.db.ExecContext(ctx, "VACUUM INTO ?", destPath); err != nil {
+		return fmt.Errorf("store: backup to: %w", err)
+	}
+	return nil
+}
+
 type migration struct {
 	version int
 	name    string

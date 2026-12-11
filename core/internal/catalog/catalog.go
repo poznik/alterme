@@ -15,8 +15,6 @@ import (
 	"net/url"
 	"os"
 	"sort"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -285,7 +283,13 @@ func (s *Service) Snapshot() Snapshot {
 	sort.Strings(ids)
 	for _, id := range ids {
 		list := byID[id]
-		sort.Slice(list, func(i, j int) bool { return compareSemver(list[i].Version, list[j].Version) > 0 })
+		sort.Slice(list, func(i, j int) bool {
+			cmp, err := manifest.CompareSemver(list[i].Version, list[j].Version)
+			if err != nil {
+				return list[i].Version > list[j].Version
+			}
+			return cmp > 0
+		})
 		versions := make([]string, len(list))
 		for i, m := range list {
 			versions[i] = m.Version
@@ -312,26 +316,25 @@ func (s *Service) Find(id, version string) (*manifest.Manifest, bool) {
 	return s.index.Find(id, version)
 }
 
-func compareSemver(a, b string) int {
-	pa := parseSemver(a)
-	pb := parseSemver(b)
-	for i := 0; i < 3; i++ {
-		if pa[i] != pb[i] {
-			if pa[i] < pb[i] {
-				return -1
-			}
-			return 1
+// Versions returns all manifests for id sorted newest-first by semver.
+func (s *Service) Versions(id string) []*manifest.Manifest {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.index == nil {
+		return nil
+	}
+	var out []*manifest.Manifest
+	for _, m := range s.index.Modules {
+		if m.ID == id {
+			out = append(out, m)
 		}
 	}
-	return strings.Compare(a, b)
-}
-
-func parseSemver(v string) [3]int {
-	core, _, _ := strings.Cut(v, "-")
-	parts := strings.Split(core, ".")
-	var out [3]int
-	for i := 0; i < 3 && i < len(parts); i++ {
-		out[i], _ = strconv.Atoi(parts[i])
-	}
+	sort.Slice(out, func(i, j int) bool {
+		cmp, err := manifest.CompareSemver(out[i].Version, out[j].Version)
+		if err != nil {
+			return out[i].Version > out[j].Version
+		}
+		return cmp > 0
+	})
 	return out
 }
