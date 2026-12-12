@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/poznik/alterme/core/internal/manifest"
@@ -31,10 +32,9 @@ var (
 type Store interface {
 	SnapshotKey(ctx context.Context) (store.SnapshotKey, error)
 	BackupTo(ctx context.Context, destPath string) error
-	Instances(ctx context.Context) ([]store.Instance, error)
 	SnapshotSettings(ctx context.Context) (store.SnapshotSettings, error)
 	UpdateSnapshotSettings(ctx context.Context, enabled bool, hourUTC, keep int) error
-	SetLastAutoSnapshot(ctx context.Context, at time.Time) error
+	SetAutoSnapshotRetry(ctx context.Context, hourUTC int, at time.Time, message string) error
 	AddSnapshot(ctx context.Context, sn store.Snapshot) error
 	Snapshots(ctx context.Context) ([]store.Snapshot, error)
 	Snapshot(ctx context.Context, id string) (store.Snapshot, error)
@@ -88,6 +88,7 @@ type StatusView struct {
 	Settings              SettingsView `json:"settings"`
 	Running               bool         `json:"running"`
 	LastError             string       `json:"last_error,omitempty"`
+	NextRetryAt           *time.Time   `json:"next_retry_at,omitempty"`
 	CurrentKeyFingerprint string       `json:"current_key_fingerprint,omitempty"`
 }
 
@@ -102,14 +103,15 @@ type Manager struct {
 	sup        Supervisor
 	logger     *slog.Logger
 	now        func() time.Time
+	freeBytes  func(string) (uint64, error)
 
 	bgMu  sync.Mutex
 	bgCtx context.Context
 	wg    sync.WaitGroup
 
-	mu      sync.Mutex
-	running bool
-	lastErr string
+	mu          sync.Mutex
+	runningKind string
+	lastErr     string
 }
 
 // NewManager creates a snapshot Manager.
@@ -133,6 +135,7 @@ func NewManager(cfg Config) *Manager {
 		sup:        cfg.Supervisor,
 		logger:     cfg.Logger,
 		now:        cfg.Now,
+		freeBytes:  availableBytes,
 		bgCtx:      context.Background(),
 	}
 }
@@ -152,7 +155,9 @@ func (m *Manager) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			m.maybeRunScheduled(ctx)
+			if err := m.StartCreate(ctx, "auto"); err != nil {
+				m.logger.Debug("scheduled snapshot skipped", "err", err)
+			}
 		}
 	}
 }
@@ -160,25 +165,14 @@ func (m *Manager) Run(ctx context.Context) {
 // Wait blocks until background snapshot creation finishes (used in tests).
 func (m *Manager) Wait() { m.wg.Wait() }
 
-func (m *Manager) maybeRunScheduled(ctx context.Context) {
-	set, err := m.store.SnapshotSettings(ctx)
-	if err != nil || !set.Enabled {
-		return
+func scheduledDue(set store.SnapshotSettings, now time.Time) bool {
+	if !set.Enabled {
+		return false
 	}
-	now := m.now().UTC()
-	if now.Hour() != set.HourUTC {
-		return
+	if !set.RetryAutoAt.IsZero() {
+		return !now.Before(set.RetryAutoAt)
 	}
-	if !set.LastAutoAt.IsZero() && sameUTCDate(set.LastAutoAt.UTC(), now) {
-		return
-	}
-	if err := m.StartCreate(ctx, "auto"); err != nil {
-		m.logger.Debug("scheduled snapshot skipped", "err", err)
-		return
-	}
-	if err := m.store.SetLastAutoSnapshot(ctx, now); err != nil {
-		m.logger.Warn("save last auto snapshot time", "err", err)
-	}
+	return now.Hour() == set.HourUTC && !sameUTCDate(set.LastAutoAt.UTC(), now)
 }
 
 func sameUTCDate(a, b time.Time) bool {
@@ -218,14 +212,22 @@ func (m *Manager) Status(ctx context.Context) (StatusView, error) {
 		fp = KeyFingerprint(sk.PublicKey)
 	}
 	m.mu.Lock()
-	running := m.running
+	running := m.runningKind != ""
 	lastErr := m.lastErr
 	m.mu.Unlock()
+	var retry *time.Time
+	if !running && !set.RetryAutoAt.IsZero() {
+		retry = &set.RetryAutoAt
+		if lastErr == "" {
+			lastErr = set.LastAutoError
+		}
+	}
 	return StatusView{
 		Snapshots:             items,
 		Settings:              sv,
 		Running:               running,
 		LastError:             lastErr,
+		NextRetryAt:           retry,
 		CurrentKeyFingerprint: fp,
 	}, nil
 }
@@ -242,18 +244,34 @@ func (m *Manager) UpdateSettings(ctx context.Context, enabled bool, hourUTC, kee
 	return nil
 }
 
-// StartCreate starts asynchronous creation of a snapshot ("manual" or "auto").
+// StartCreate starts a manual snapshot or checks whether an automatic one is due.
 func (m *Manager) StartCreate(ctx context.Context, kind string) error {
-	if _, err := m.store.SnapshotKey(ctx); errors.Is(err, store.ErrNotFound) {
-		return ErrNoSnapshotKey
-	} else if err != nil {
-		return err
+	var hourUTC int
+	if kind == "auto" {
+		set, err := m.store.SnapshotSettings(ctx)
+		if err != nil || !scheduledDue(set, m.now().UTC()) {
+			return err
+		}
+		hourUTC = set.HourUTC
+	}
+	if kind != "auto" {
+		if _, err := m.store.SnapshotKey(ctx); errors.Is(err, store.ErrNotFound) {
+			return ErrNoSnapshotKey
+		} else if err != nil {
+			return err
+		}
 	}
 	if !m.opLock.TryLock() {
+		m.mu.Lock()
+		autoRunning := m.runningKind == "auto"
+		m.mu.Unlock()
+		if kind == "auto" && !autoRunning {
+			m.retryAuto(ctx, hourUTC, ErrBusy)
+		}
 		return ErrBusy
 	}
 	m.mu.Lock()
-	m.running = true
+	m.runningKind = kind
 	m.lastErr = ""
 	m.mu.Unlock()
 
@@ -267,13 +285,22 @@ func (m *Manager) StartCreate(ctx context.Context, kind string) error {
 		defer m.opLock.Unlock()
 		defer func() {
 			m.mu.Lock()
-			m.running = false
+			m.runningKind = ""
 			m.mu.Unlock()
 		}()
 		sctx, cancel := context.WithTimeout(bg, 30*time.Minute)
 		defer cancel()
 		if err := m.create(sctx, kind); err != nil {
+			if kind == "auto" && errors.Is(err, ErrNoSnapshotKey) {
+				return // Initial setup has not completed yet.
+			}
+			if errors.Is(err, syscall.ENOSPC) {
+				err = fmt.Errorf("недостаточно места для снимка: %w", err)
+			}
 			m.logger.Warn("snapshot failed", "kind", kind, "err", err)
+			if kind == "auto" {
+				m.retryAuto(sctx, hourUTC, err)
+			}
 			m.mu.Lock()
 			m.lastErr = err.Error()
 			m.mu.Unlock()
@@ -285,8 +312,18 @@ func (m *Manager) StartCreate(ctx context.Context, kind string) error {
 	return nil
 }
 
+func (m *Manager) retryAuto(ctx context.Context, hourUTC int, cause error) {
+	retry := m.now().UTC().Add(10 * time.Minute)
+	if err := m.store.SetAutoSnapshotRetry(context.WithoutCancel(ctx), hourUTC, retry, cause.Error()); err != nil {
+		m.logger.Warn("save snapshot retry", "err", err)
+	}
+}
+
 func (m *Manager) create(ctx context.Context, kind string) error {
 	sk, err := m.store.SnapshotKey(ctx)
+	if errors.Is(err, store.ErrNotFound) {
+		return ErrNoSnapshotKey
+	}
 	if err != nil {
 		return err
 	}
@@ -307,9 +344,26 @@ func (m *Manager) create(ctx context.Context, kind string) error {
 	}
 	defer func() { _ = os.RemoveAll(workDir) }()
 
+	previous, err := m.store.Snapshots(ctx)
+	if err != nil {
+		return err
+	}
+	var estimate uint64
+	if len(previous) > 0 {
+		// Staging files, encrypted payload and final archive coexist.
+		estimate = 3 * uint64(previous[0].SizeBytes)
+	}
+	if err := m.checkSpace(estimate); err != nil {
+		return err
+	}
+
 	// 1. Online consistent copy of core.db.
 	coreDBCopy := filepath.Join(workDir, "core.db")
 	if err := m.store.BackupTo(ctx, coreDBCopy); err != nil {
+		return err
+	}
+	rows, err := snapshotInstances(ctx, coreDBCopy, m.sup != nil)
+	if err != nil {
 		return err
 	}
 
@@ -330,10 +384,6 @@ func (m *Manager) create(ctx context.Context, kind string) error {
 	}
 
 	// 3. Ready module instances, one by one.
-	rows, err := m.store.Instances(ctx)
-	if err != nil {
-		return err
-	}
 	type instFiles struct {
 		name      string
 		dbName    string
@@ -350,16 +400,19 @@ func (m *Manager) create(ctx context.Context, kind string) error {
 		}
 		man, err := manifest.Parse(r.Manifest)
 		if err != nil {
-			continue
+			return fmt.Errorf("манифест %s: %w", r.Name, err)
 		}
-		hasDB := man.BackupDatabase() && m.pgHost != ""
+		hasDB := man.BackupDatabase()
 		hasVol := man.BackupVolume()
+		if hasDB && m.pgHost == "" {
+			return fmt.Errorf("невозможно собрать обязательные данные снимка для %s", r.Name)
+		}
 		manifestInstances = append(manifestInstances, ManifestInstance{
 			Name:      r.Name,
 			HasDB:     hasDB,
 			HasVolume: hasVol,
 		})
-		if (!hasDB && !hasVol) || m.sup == nil {
+		if !hasDB && !hasVol {
 			continue
 		}
 		compName := "mod-" + r.Name
@@ -394,6 +447,24 @@ func (m *Manager) create(ctx context.Context, kind string) error {
 	}
 
 	// 4. Write encrypted outer .tar archive.
+	files, err := os.ReadDir(workDir)
+	if err != nil {
+		return err
+	}
+	var staged uint64
+	for _, file := range files {
+		info, err := file.Info()
+		if err != nil {
+			return err
+		}
+		if info.Size() == 0 {
+			return fmt.Errorf("пустой файл снимка: %s", file.Name())
+		}
+		staged += uint64(info.Size())
+	}
+	if err := m.checkSpace(2 * staged); err != nil {
+		return err
+	}
 	filename := fmt.Sprintf("alterme-snapshot-%s-%s.tar", now.Format("20060102-150405Z"), strings.ToLower(id[len(id)-4:]))
 	archivePath := filepath.Join(m.backupsDir, "snapshots", filename)
 	meta := Meta{
@@ -462,6 +533,19 @@ func (m *Manager) create(ctx context.Context, kind string) error {
 	}
 	if m.sup != nil {
 		m.sup.Record(ctx, "core", system.KindSnapshotCreate, filename, nil)
+	}
+	return nil
+}
+
+func (m *Manager) checkSpace(estimate uint64) error {
+	free, err := m.freeBytes(m.backupsDir)
+	if err != nil {
+		return fmt.Errorf("проверка свободного места для снимка: %w", err)
+	}
+	const mib = 1 << 20
+	need := estimate + 4*mib + estimate/100
+	if free < need {
+		return fmt.Errorf("недостаточно места для снимка: нужно около %d МиБ, свободно %d МиБ", (need+mib-1)/mib, free/mib)
 	}
 	return nil
 }

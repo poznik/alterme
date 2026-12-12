@@ -66,17 +66,21 @@ func Restore(ctx context.Context, cfg RestoreConfig) error {
 	dbPath := filepath.Join(cfg.DataDir, "core.db")
 
 	// Refuse if the target core.db already has a registered owner.
-	existing, err := store.Open(ctx, dbPath)
-	if err != nil {
-		return fmt.Errorf("проверка целевой базы: %w", err)
-	}
-	hasOwner, err := existing.HasOwner(ctx)
-	_ = existing.Close()
-	if err != nil {
+	if _, err := os.Stat(dbPath); err == nil {
+		existing, err := store.Open(ctx, dbPath)
+		if err != nil {
+			return fmt.Errorf("проверка целевой базы: %w", err)
+		}
+		hasOwner, err := existing.HasOwner(ctx)
+		_ = existing.Close()
+		if err != nil {
+			return err
+		}
+		if hasOwner {
+			return ErrAlreadyInitialized
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
-	}
-	if hasOwner {
-		return ErrAlreadyInitialized
 	}
 
 	// Verify the snapshot password immediately via meta.json before decrypting.
@@ -114,15 +118,12 @@ func Restore(ctx context.Context, cfg RestoreConfig) error {
 	if err != nil {
 		return err
 	}
-	extracted, err := extractPayload(tr, workDir)
+	extracted, err := extractPayload(ctx, tr, workDir)
 	if cerr := closePayload(); err == nil && cerr != nil {
 		err = cerr
 	}
 	if err != nil {
 		return err
-	}
-	if extracted.coreDB == "" {
-		return errors.New("в снимке отсутствует core/core.db")
 	}
 
 	// Atomically install restored core.db and clear old WAL/SHM sidecars.
@@ -142,6 +143,9 @@ func Restore(ctx context.Context, cfg RestoreConfig) error {
 	defer func() { _ = st.Close() }()
 
 	if err := st.ClearSessions(ctx); err != nil {
+		return err
+	}
+	if err := st.ClearSnapshotRetry(ctx); err != nil {
 		return err
 	}
 	if err := st.MarkAllReadyPendingRestored(ctx); err != nil {
@@ -261,11 +265,13 @@ type payloadFiles struct {
 	instVols map[string]string // "<instance>.tar.gz" -> base filename in workDir
 }
 
-func extractPayload(tr *tar.Reader, workDir string) (payloadFiles, error) {
+func extractPayload(ctx context.Context, tr *tar.Reader, workDir string) (payloadFiles, error) {
 	out := payloadFiles{
 		pgDumps:  map[string]string{},
 		instVols: map[string]string{},
 	}
+	var m Manifest
+	files := make(map[string]bool)
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -274,17 +280,30 @@ func extractPayload(tr *tar.Reader, workDir string) (payloadFiles, error) {
 		if err != nil {
 			return out, fmt.Errorf("чтение содержимого снимка: %w", err)
 		}
-		if hdr.Typeflag != tar.TypeReg {
+		if hdr.Typeflag == tar.TypeDir {
 			continue
 		}
 		clean := path.Clean(strings.TrimPrefix(hdr.Name, "./"))
-		if strings.HasPrefix(clean, "..") || strings.HasPrefix(clean, "/") {
+		if strings.HasPrefix(clean, "..") || strings.HasPrefix(clean, "/") || strings.Contains(clean, "\\") {
 			return out, fmt.Errorf("небезопасный путь в архиве: %q", hdr.Name)
 		}
+		if hdr.Typeflag != tar.TypeReg || hdr.Size == 0 {
+			return out, fmt.Errorf("пустой или недопустимый файл в снимке: %q", clean)
+		}
+		if files[clean] {
+			return out, fmt.Errorf("повтор файла в снимке: %q", clean)
+		}
+		files[clean] = true
 		switch {
 		case clean == "snapshot.json":
-			var m Manifest
-			if err := json.NewDecoder(io.LimitReader(tr, 1<<20)).Decode(&m); err != nil {
+			if hdr.Size > 1<<20 {
+				return out, errors.New("слишком большой snapshot.json")
+			}
+			data, err := io.ReadAll(tr)
+			if err != nil {
+				return out, err
+			}
+			if err := json.Unmarshal(data, &m); err != nil {
 				return out, fmt.Errorf("snapshot.json: %w", err)
 			}
 			if m.Format != ArchiveFormat {
@@ -324,7 +343,89 @@ func extractPayload(tr *tar.Reader, workDir string) (payloadFiles, error) {
 			out.instVols[base] = local
 		}
 	}
-	return out, nil
+	return out, checkInventory(ctx, out.coreDB, m, files)
+}
+
+// Check the unpacked copy before replacing any target files.
+func checkInventory(ctx context.Context, dbPath string, m Manifest, files map[string]bool) error {
+	if m.Instances == nil {
+		return errors.New("в снимке отсутствует snapshot.json или список instances")
+	}
+	if dbPath == "" {
+		return errors.New("в снимке отсутствует core/core.db")
+	}
+	delete(files, "snapshot.json")
+	delete(files, "core/core.db")
+	listed := make(map[string]ManifestInstance, len(m.Instances))
+	for _, entry := range m.Instances {
+		if _, ok := listed[entry.Name]; ok {
+			return fmt.Errorf("повтор экземпляра %q в snapshot.json", entry.Name)
+		}
+		listed[entry.Name] = entry
+	}
+
+	rows, err := snapshotInstances(ctx, dbPath, files["gate/volume.tar.gz"])
+	if err != nil {
+		return err
+	}
+	delete(files, "gate/volume.tar.gz")
+	for _, r := range rows {
+		if r.Phase != store.PhaseReady {
+			continue
+		}
+		man, err := manifest.Parse(r.Manifest)
+		if err != nil {
+			return fmt.Errorf("манифест %s: %w", r.Name, err)
+		}
+		item, ok := listed[r.Name]
+		if !ok || item.HasDB != man.BackupDatabase() || item.HasVolume != man.BackupVolume() {
+			return fmt.Errorf("snapshot.json не соответствует core/core.db для экземпляра %q", r.Name)
+		}
+		delete(listed, r.Name)
+		if item.HasDB {
+			name := "postgres/" + instances.DBName(r.Name) + ".dump"
+			if !files[name] {
+				return fmt.Errorf("в снимке отсутствует %s", name)
+			}
+			delete(files, name)
+		}
+		if item.HasVolume {
+			name := "volumes/" + r.Name + ".tar.gz"
+			if !files[name] {
+				return fmt.Errorf("в снимке отсутствует %s", name)
+			}
+			delete(files, name)
+		}
+	}
+	for name := range listed {
+		return fmt.Errorf("лишний экземпляр %q в snapshot.json", name)
+	}
+	for name := range files {
+		return fmt.Errorf("лишний файл в снимке: %q", name)
+	}
+	return nil
+}
+
+// Read the actual database copy on both paths. Format 1 has no Docker flag.
+// A standalone core has neither NATS users nor instances.
+func snapshotInstances(ctx context.Context, dbPath string, hasGate bool) ([]store.Instance, error) {
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("проверка core/core.db: %w", err)
+	}
+	defer func() { _ = st.Close() }()
+	rows, err := st.Instances(ctx)
+	if err != nil || hasGate {
+		return rows, err
+	}
+	users, err := st.NATSUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) != 0 || len(users) != 0 {
+		return nil, errors.New("в снимке отсутствует gate/volume.tar.gz")
+	}
+	return rows, nil
 }
 
 func writeReaderFile(dst string, r io.Reader, mode os.FileMode) error {

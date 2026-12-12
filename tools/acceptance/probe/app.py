@@ -25,11 +25,17 @@ _peer_file_ok = False
 _peer_event_ok = False
 _dlq_marker: str | None = None
 _exchange_task: asyncio.Task[None] | None = None
+_first_restore = Path("/data/first-restore")
+_allow_restore = Path("/data/allow-restore")
+_jobs = Path("/data/restore-jobs")
 
 
 @app.on_start
 async def on_start() -> None:
     global _exchange_task
+    # Simulate resuming the accepted job only after the test restarts probe-a.
+    for job in _jobs.glob("*.running"):
+        job.rename(job.with_suffix(".done"))
     _exchange_task = asyncio.create_task(_exchange_loop())
 
 
@@ -48,7 +54,36 @@ async def on_config(new_cfg: dict[str, Any]) -> None:
 
 @app.on_restored
 async def on_restored() -> None:
+    if app.instance.name == "probe-a":
+        key = app.restore_id
+        if not key:
+            raise RuntimeError("missing restore_id")
+        if not _first_restore.exists():
+            _first_restore.write_text(key, encoding="ascii")
+            raise RuntimeError("injected restore failure")
+        previous = _first_restore.read_text(encoding="ascii")
+        if key != previous:
+            if not (_jobs / f"{previous}.done").exists():
+                raise RuntimeError("restore_id changed on retry")
+            _first_restore.write_text(key, encoding="ascii")
+        if not _allow_restore.exists():
+            raise RuntimeError("waiting for failure observation")
+        _jobs.mkdir(exist_ok=True)
+        if not (_jobs / f"{key}.done").exists():
+            (_jobs / f"{key}.running").touch(exist_ok=True)
     Path("/data/restored.txt").write_text("restored", encoding="utf-8")
+
+
+@app.check("restore")
+async def check_restore() -> tuple[str, str]:
+    if not _first_restore.exists():
+        return "ok", "Ожидание сигнала"
+    key = _first_restore.read_text(encoding="ascii")
+    if (_jobs / f"{key}.done").exists():
+        return "ok", "Сверка завершена"
+    if (_jobs / f"{key}.running").exists():
+        return "degraded", "Идёт сверка"
+    return "failing", "Ошибка приёма задания"
 
 
 @app.rpc("probe.v1", "ping")
@@ -104,6 +139,21 @@ async def on_pinged(ev: Event) -> None:
             data = await app.files.read(ref)
             if data == f"from:{peer}".encode():
                 _peer_file_ok = True
+                # A restarted peer needs a fresh file even if our own exchange finished.
+                if ev.body.get("request_reply"):
+                    await _send_file(peer, request_reply=False)
+
+
+async def _send_file(peer: str, *, request_reply: bool) -> None:
+    ref = await app.files.put(
+        f"in-{peer}",
+        f"from:{app.instance.name}".encode(),
+        content_type="text/plain",
+    )
+    await app.publish(
+        "probe.pinged.v1",
+        {"target": peer, "file": ref.to_json(), "request_reply": request_reply},
+    )
 
 
 async def _exchange_loop() -> None:
@@ -111,15 +161,7 @@ async def _exchange_loop() -> None:
         peer = str(app.config.get("peer", ""))
         if peer and (not _peer_event_ok or not _peer_file_ok):
             try:
-                ref = await app.files.put(
-                    f"in-{peer}",
-                    f"from:{app.instance.name}".encode(),
-                    content_type="text/plain",
-                )
-                await app.publish(
-                    "probe.pinged.v1",
-                    {"target": peer, "file": ref.to_json()},
-                )
+                await _send_file(peer, request_reply=True)
             except Exception as exc:
                 app.log.info("waiting for peer exchange", extra={"err": str(exc)})
         await asyncio.sleep(2)

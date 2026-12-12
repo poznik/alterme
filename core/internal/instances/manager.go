@@ -33,6 +33,7 @@ const (
 	firstPulseGrace = 120 * time.Second
 	pulseTimeout    = 90 * time.Second
 	configTimeout   = 10 * time.Second
+	restoreTimeout  = 10 * time.Second
 	installTimeout  = 10 * time.Minute
 	silentCheckTick = 5 * time.Second
 	silentWindow    = 15 * time.Minute
@@ -89,8 +90,8 @@ type Store interface {
 	DeleteNATSUser(ctx context.Context, name string) error
 	SetInstanceOp(ctx context.Context, name, op string) error
 	ClearAllInstanceOps(ctx context.Context) (int64, error)
-	SetInstancePendingRestored(ctx context.Context, name string, pending bool) error
-	ApplyInstanceState(ctx context.Context, in store.Instance, secrets map[string][]byte, now time.Time) error
+	AcknowledgeRestored(ctx context.Context, name, restoreID string) (bool, error)
+	ApplyInstanceState(ctx context.Context, in store.Instance, secrets map[string][]byte, now time.Time, requeueRestored bool) error
 	AddInstanceBackup(ctx context.Context, b store.InstanceBackup) error
 	InstanceBackups(ctx context.Context, instance string) ([]store.InstanceBackup, error)
 	InstanceBackup(ctx context.Context, instance, id string) (store.InstanceBackup, error)
@@ -153,15 +154,16 @@ type Check struct {
 
 // Summary is an entry in GET /api/instances.
 type Summary struct {
-	Name    string     `json:"name"`
-	Module  string     `json:"module"`
-	Version string     `json:"version"`
-	Phase   string     `json:"phase"`
-	Desired string     `json:"desired"`
-	State   string     `json:"state"`
-	Status  string     `json:"status"`
-	Message string     `json:"message,omitempty"`
-	Since   *time.Time `json:"since,omitempty"`
+	Name            string     `json:"name"`
+	Module          string     `json:"module"`
+	Version         string     `json:"version"`
+	Phase           string     `json:"phase"`
+	Desired         string     `json:"desired"`
+	State           string     `json:"state"`
+	Status          string     `json:"status"`
+	Message         string     `json:"message,omitempty"`
+	Since           *time.Time `json:"since,omitempty"`
+	PendingRestored bool       `json:"pending_restored,omitempty"`
 }
 
 // SecretState describes one manifest secret without leaking its value.
@@ -211,10 +213,11 @@ type Manager struct {
 	logger       *slog.Logger
 	now          func() time.Time
 
-	bgMu  sync.Mutex
-	bgCtx context.Context
-	pulls map[string]bool // image references being fetched after a restart
-	wg    sync.WaitGroup
+	bgMu      sync.Mutex
+	bgCtx     context.Context
+	pulls     map[string]bool // image references being fetched after a restart
+	restoring map[string]bool // instance -> sys.<name>.restored in flight
+	wg        sync.WaitGroup
 
 	opMu  sync.Mutex
 	locks map[string]*sync.Mutex
@@ -224,11 +227,12 @@ type Manager struct {
 	started      map[string]time.Time
 	users        map[string]string // instance -> parsed "uid:gid"
 	busSync      map[string]bool   // instance -> bus objects ensured
-	restoring    map[string]bool   // instance -> sys.<name>.restored in flight
 	gateDirty    bool
 	gateLastSync string
-	ensureBus    func(context.Context, string, *manifest.Manifest) error
-	cleanupBus   func(context.Context, string, *manifest.Manifest) error
+
+	ensureBus       func(context.Context, string, *manifest.Manifest) error
+	cleanupBus      func(context.Context, string, *manifest.Manifest) error
+	requestRestored func(context.Context, string, []byte) (*nats.Msg, error)
 }
 
 // NewManager creates an instance Manager and wires its bus permissions source.
@@ -285,6 +289,16 @@ func NewManager(cfg Config) *Manager {
 			return cleanupInstanceBus(ctx, nc, name, man)
 		}
 		return nil
+	}
+	m.requestRestored = func(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+		nc, err := m.bus.Core()
+		if err != nil {
+			return nil, err
+		}
+		if !nc.IsConnected() {
+			return nil, nats.ErrDisconnected
+		}
+		return nc.RequestWithContext(ctx, subject, data)
 	}
 	return m
 }
@@ -360,6 +374,9 @@ func (m *Manager) DefaultName(ctx context.Context, moduleID string) (string, err
 func (m *Manager) Run(ctx context.Context) {
 	m.bgMu.Lock()
 	m.bgCtx = ctx
+	if m.restoring == nil {
+		m.restoring = map[string]bool{}
+	}
 	m.bgMu.Unlock()
 
 	m.recover(ctx)
@@ -372,6 +389,10 @@ func (m *Manager) Run(ctx context.Context) {
 		if gateSub != nil {
 			_ = gateSub.Unsubscribe()
 		}
+		// A health callback may still be scheduling its last restore request.
+		m.bgMu.Lock()
+		m.restoring = nil
+		m.bgMu.Unlock()
 		m.wg.Wait()
 	}()
 
@@ -452,9 +473,9 @@ func (m *Manager) syncReady(ctx context.Context) {
 		if r.PendingRestored {
 			m.pulseMu.Lock()
 			ps := m.pulses[r.Name]
-			startedAt := m.started[r.Name]
+			hasPulse := ps != nil && !ps.at.Before(m.started[r.Name])
 			m.pulseMu.Unlock()
-			if ps != nil && !ps.at.Before(startedAt) {
+			if hasPulse {
 				m.maybeSendRestored(r.Name)
 			}
 		}
@@ -644,60 +665,46 @@ func (m *Manager) maybeSendRestored(name string) {
 	if m.bus == nil {
 		return
 	}
-	m.pulseMu.Lock()
-	if m.restoring[name] {
-		m.pulseMu.Unlock()
-		return
-	}
-	m.pulseMu.Unlock()
-
+	// Reserve before reading SQLite so a racing tick can't resend an acknowledged key.
 	m.bgMu.Lock()
+	defer m.bgMu.Unlock()
+	if m.restoring == nil || m.restoring[name] {
+		return
+	}
 	bg := m.bgCtx
-	m.bgMu.Unlock()
-
-	r, err := m.store.Instance(bg, name)
-	if err != nil || !r.PendingRestored || r.Phase != store.PhaseReady {
-		return
-	}
-
-	m.pulseMu.Lock()
-	if m.restoring[name] {
-		m.pulseMu.Unlock()
-		return
-	}
 	m.restoring[name] = true
-	m.pulseMu.Unlock()
-
-	m.wg.Add(1)
-	go func() {
-		defer m.wg.Done()
+	m.wg.Go(func() {
 		defer func() {
-			m.pulseMu.Lock()
+			m.bgMu.Lock()
 			delete(m.restoring, name)
-			m.pulseMu.Unlock()
+			m.bgMu.Unlock()
 		}()
-		nc, err := m.bus.Core()
-		if err != nil || !nc.IsConnected() {
+		r, err := m.store.Instance(bg, name)
+		if err != nil || !r.PendingRestored || r.RestoreID == "" || r.Phase != store.PhaseReady {
 			return
 		}
-		rctx, cancel := context.WithTimeout(bg, configTimeout)
+		data, _ := json.Marshal(map[string]string{"restore_id": r.RestoreID})
+		rctx, cancel := context.WithTimeout(bg, restoreTimeout)
 		defer cancel()
-		reply, err := nc.RequestWithContext(rctx, "sys."+name+".restored", []byte("{}"))
+		reply, err := m.requestRestored(rctx, "sys."+name+".restored", data)
 		if err != nil {
 			m.logger.Debug("restored signal deferred", "instance", name, "err", err)
 			return
 		}
 		status := reply.Header.Get("alter-status")
-		if status != "" && status != "ok" {
-			m.logger.Warn("restored signal rejected", "instance", name, "status", status)
+		if status != "ok" {
+			m.logger.Debug("restored signal unacknowledged", "instance", name, "status", status)
 			return
 		}
-		if err := m.store.SetInstancePendingRestored(bg, name, false); err != nil {
+		accepted, err := m.store.AcknowledgeRestored(bg, name, r.RestoreID)
+		if err != nil {
 			m.logger.Warn("clear pending_restored", "instance", name, "err", err)
 			return
 		}
-		m.sup.Record(bg, componentName(name), system.KindRestored, "данные восстановлены из снимка", nil)
-	}()
+		if accepted {
+			m.sup.Record(bg, componentName(name), system.KindRestored, "модуль принял сигнал о восстановлении", nil)
+		}
+	})
 }
 
 func (m *Manager) checkSilent(ctx context.Context) {
@@ -1162,11 +1169,12 @@ func (m *Manager) Get(ctx context.Context, name string) (Detail, error) {
 
 func (m *Manager) summaryOf(r store.Instance) (Summary, []Check) {
 	sum := Summary{
-		Name:    r.Name,
-		Module:  r.Module,
-		Version: r.Version,
-		Phase:   r.Phase,
-		Desired: r.Desired,
+		Name:            r.Name,
+		PendingRestored: r.PendingRestored,
+		Module:          r.Module,
+		Version:         r.Version,
+		Phase:           r.Phase,
+		Desired:         r.Desired,
 	}
 	if r.Phase != store.PhaseReady {
 		sum.State = system.StateStarting
@@ -1195,9 +1203,9 @@ func (m *Manager) summaryOf(r store.Instance) (Summary, []Check) {
 
 	now := m.now().UTC()
 	m.pulseMu.Lock()
+	defer m.pulseMu.Unlock()
 	ps := m.pulses[r.Name]
 	startedAt := m.started[r.Name]
-	m.pulseMu.Unlock()
 	if startedAt.IsZero() && sum.Since != nil {
 		startedAt = *sum.Since
 	}
@@ -1683,9 +1691,9 @@ func (c *moduleComponent) BeforeCreate(ctx context.Context) error {
 func (c *moduleComponent) Check(context.Context) error {
 	now := c.mgr.now().UTC()
 	c.mgr.pulseMu.Lock()
+	defer c.mgr.pulseMu.Unlock()
 	ps := c.mgr.pulses[c.name]
 	startedAt := c.mgr.started[c.name]
-	c.mgr.pulseMu.Unlock()
 
 	if ps == nil || ps.at.Before(startedAt) {
 		return errors.New("нет пульса")

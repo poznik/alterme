@@ -94,18 +94,19 @@ type Instance struct {
 	ProxyKey        []byte `json:"-"`
 	Op              string
 	PendingRestored bool
+	RestoreID       string `json:"-"`
 	CreatedAt       time.Time
 }
 
 const instanceCols = `name, module, version, manifest, phase, desired, config, rights_sha256,
-	consented_at, db_password, proxy_key, op, pending_restored, created_at`
+	consented_at, db_password, proxy_key, op, pending_restored, restore_id, created_at`
 
 func scanInstance(row scanner) (Instance, error) {
 	var in Instance
 	var consented, created int64
 	var pending int
 	err := row.Scan(&in.Name, &in.Module, &in.Version, &in.Manifest, &in.Phase, &in.Desired, &in.Config,
-		&in.RightsSHA256, &consented, &in.DBPassword, &in.ProxyKey, &in.Op, &pending, &created)
+		&in.RightsSHA256, &consented, &in.DBPassword, &in.ProxyKey, &in.Op, &pending, &in.RestoreID, &created)
 	in.ConsentedAt, in.CreatedAt = fromUnix(consented), fromUnix(created)
 	in.PendingRestored = pending != 0
 	return in, err
@@ -128,9 +129,10 @@ func (s *Store) AddInstance(ctx context.Context, in Instance, secrets map[string
 	if n > 0 {
 		return ErrExists
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO instances (`+instanceCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err = tx.ExecContext(ctx, `INSERT INTO instances (`+instanceCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+		CASE WHEN ? THEN lower(hex(randomblob(16))) ELSE '' END, ?)`,
 		in.Name, in.Module, in.Version, in.Manifest, in.Phase, in.Desired, in.Config, in.RightsSHA256,
-		unix(in.ConsentedAt), in.DBPassword, in.ProxyKey, in.Op, boolInt(in.PendingRestored), unix(in.CreatedAt))
+		unix(in.ConsentedAt), in.DBPassword, in.ProxyKey, in.Op, boolInt(in.PendingRestored), in.PendingRestored, unix(in.CreatedAt))
 	if err != nil {
 		return fmt.Errorf("store: add instance: %w", err)
 	}
@@ -310,9 +312,15 @@ func (s *Store) ClearAllInstanceOps(ctx context.Context) (int64, error) {
 	return res.RowsAffected()
 }
 
-// SetInstancePendingRestored updates the pending_restored flag of an instance.
-func (s *Store) SetInstancePendingRestored(ctx context.Context, name string, pending bool) error {
-	return s.updateInstance(ctx, name, "pending_restored = ?", boolInt(pending))
+// AcknowledgeRestored ignores duplicate replies and replies to an earlier restore.
+func (s *Store) AcknowledgeRestored(ctx context.Context, name, restoreID string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE instances SET pending_restored = 0, restore_id = ''
+		WHERE name = ? AND phase = 'ready' AND pending_restored = 1 AND restore_id = ? AND restore_id <> ''`, name, restoreID)
+	if err != nil {
+		return false, fmt.Errorf("store: acknowledge restored: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // MarkAllReadyPendingRestored marks all ready instances as needing a restored signal.
@@ -325,7 +333,8 @@ func (s *Store) MarkAllReadyPendingRestored(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM instances WHERE phase IN ('installing', 'removing')"); err != nil {
 		return fmt.Errorf("store: mark pending restored: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE instances SET op = '', pending_restored = 1 WHERE phase = 'ready'"); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE instances SET op = '', pending_restored = 1,
+		restore_id = lower(hex(randomblob(16))) WHERE phase = 'ready'`); err != nil {
 		return fmt.Errorf("store: mark pending restored: %w", err)
 	}
 	return tx.Commit()
@@ -333,7 +342,9 @@ func (s *Store) MarkAllReadyPendingRestored(ctx context.Context) error {
 
 // ApplyInstanceState atomically updates an instance's version, manifest, config,
 // consent, passwords, op, and secrets (used by update and rollback).
-func (s *Store) ApplyInstanceState(ctx context.Context, in Instance, secrets map[string][]byte, now time.Time) error {
+// Only a rollback to a pending backup requests a fresh signal. The instance
+// passed by the caller may predate an acknowledgement, so ignore its flag.
+func (s *Store) ApplyInstanceState(ctx context.Context, in Instance, secrets map[string][]byte, now time.Time, requeueRestored bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: apply instance state: %w", err)
@@ -350,6 +361,12 @@ func (s *Store) ApplyInstanceState(ctx context.Context, in Instance, secrets map
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	if requeueRestored {
+		if _, err := tx.ExecContext(ctx, `UPDATE instances SET pending_restored = 1,
+			restore_id = lower(hex(randomblob(16))) WHERE name = ?`, in.Name); err != nil {
+			return fmt.Errorf("store: requeue restored: %w", err)
+		}
+	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM instance_secrets WHERE instance = ?", in.Name); err != nil {
 		return fmt.Errorf("store: clear instance secrets: %w", err)
 	}
@@ -365,31 +382,32 @@ func (s *Store) ApplyInstanceState(ctx context.Context, in Instance, secrets map
 
 // InstanceBackup is a saved rollback point taken before an instance update.
 type InstanceBackup struct {
-	ID             string
-	Instance       string
-	Module         string
-	Version        string
-	Manifest       []byte
-	Config         []byte
-	Secrets        []byte // JSON map[string]string
-	RightsSHA256   string
-	ConsentedAt    time.Time
-	ServiceSpheres string // JSON array
-	HasDB          bool
-	HasVolume      bool
-	SizeBytes      int64
-	CreatedAt      time.Time
+	ID              string
+	Instance        string
+	Module          string
+	Version         string
+	Manifest        []byte
+	Config          []byte
+	Secrets         []byte // JSON map[string]string
+	RightsSHA256    string
+	ConsentedAt     time.Time
+	ServiceSpheres  string // JSON array
+	HasDB           bool
+	HasVolume       bool
+	PendingRestored bool
+	SizeBytes       int64
+	CreatedAt       time.Time
 }
 
 const instanceBackupCols = `id, instance, module, version, manifest, config, secrets, rights_sha256,
-	consented_at, service_spheres, has_db, has_volume, size_bytes, created_at`
+	consented_at, service_spheres, has_db, has_volume, size_bytes, created_at, pending_restored`
 
 func scanInstanceBackup(row scanner) (InstanceBackup, error) {
 	var b InstanceBackup
 	var consented, created int64
 	var hasDB, hasVol int
 	err := row.Scan(&b.ID, &b.Instance, &b.Module, &b.Version, &b.Manifest, &b.Config, &b.Secrets,
-		&b.RightsSHA256, &consented, &b.ServiceSpheres, &hasDB, &hasVol, &b.SizeBytes, &created)
+		&b.RightsSHA256, &consented, &b.ServiceSpheres, &hasDB, &hasVol, &b.SizeBytes, &created, &b.PendingRestored)
 	b.ConsentedAt, b.CreatedAt = fromUnix(consented), fromUnix(created)
 	b.HasDB, b.HasVolume = hasDB != 0, hasVol != 0
 	return b, err
@@ -397,9 +415,9 @@ func scanInstanceBackup(row scanner) (InstanceBackup, error) {
 
 // AddInstanceBackup stores a rollback point for an instance.
 func (s *Store) AddInstanceBackup(ctx context.Context, b InstanceBackup) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO instance_backups (`+instanceBackupCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := s.db.ExecContext(ctx, `INSERT INTO instance_backups (`+instanceBackupCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		b.ID, b.Instance, b.Module, b.Version, b.Manifest, b.Config, b.Secrets, b.RightsSHA256,
-		unix(b.ConsentedAt), b.ServiceSpheres, boolInt(b.HasDB), boolInt(b.HasVolume), b.SizeBytes, unix(b.CreatedAt))
+		unix(b.ConsentedAt), b.ServiceSpheres, boolInt(b.HasDB), boolInt(b.HasVolume), b.SizeBytes, unix(b.CreatedAt), boolInt(b.PendingRestored))
 	if err != nil {
 		return fmt.Errorf("store: add instance backup: %w", err)
 	}

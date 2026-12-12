@@ -198,6 +198,7 @@ export type InstanceSummary = {
   status: string;
   message?: string;
   since?: string;
+  pendingRestored?: boolean;
 };
 
 export type SecretState = SecretSpec & { set: boolean };
@@ -315,6 +316,10 @@ export function parseInstanceSummary(v: unknown): InstanceSummary | null {
   const since = optString(v.since);
   if (message === null || since === null) return null;
   const out: InstanceSummary = { name, module: mod, version, phase, desired, state, status };
+  if (v.pending_restored !== undefined) {
+    if (typeof v.pending_restored !== "boolean") return null;
+    out.pendingRestored = v.pending_restored;
+  }
   if (message) out.message = message;
   if (since) out.since = since;
   return out;
@@ -620,6 +625,7 @@ export type SnapshotsStatus = {
   settings: SnapshotSettings;
   running: boolean;
   lastError?: string;
+  nextRetryAt?: string;
   currentKeyFingerprint?: string;
 };
 
@@ -796,10 +802,13 @@ export function parseSnapshotsStatus(v: unknown): SnapshotsStatus | null {
   const settings = parseSnapshotSettings(v.settings);
   if (!snapshots || !settings || typeof v.running !== "boolean") return null;
   const lastError = optString(v.last_error);
+  const nextRetryAt = optString(v.next_retry_at);
+  if (nextRetryAt === null || (nextRetryAt !== undefined && Number.isNaN(Date.parse(nextRetryAt)))) return null;
   const currentKeyFingerprint = optString(v.current_key_fingerprint);
   if (lastError === null || currentKeyFingerprint === null) return null;
   const out: SnapshotsStatus = { snapshots, settings, running: v.running };
   if (lastError) out.lastError = lastError;
+  if (nextRetryAt) out.nextRetryAt = nextRetryAt;
   if (currentKeyFingerprint) out.currentKeyFingerprint = currentKeyFingerprint;
   return out;
 }

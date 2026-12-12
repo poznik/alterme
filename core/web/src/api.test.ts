@@ -189,6 +189,9 @@ describe("catalog and instances", () => {
       rights: [{ kind: "data", text: "none" }],
     };
     expect(parseInstanceDetail(detail)).toMatchObject({ name: "demo", status: "ok", checks: [{ name: "db", status: "ok" }] });
+    expect(parseInstanceDetail({ ...detail, pending_restored: true })?.pendingRestored).toBe(true);
+    expect(parseInstanceDetail({ ...detail, pending_restored: false })?.pendingRestored).toBe(false);
+    expect(parseInstanceDetail({ ...detail, pending_restored: 1 })).toBeNull();
     const pages = [{ path: "/ui/demo/", title: "Блокнот" }];
     expect(parseInstanceDetail({ ...detail, ui_pages: pages })?.uiPages).toEqual(pages);
     for (const path of ["/ui/other/", "/ui/demo/../gate/", "//example.com/", "/ui/demo/%2e%2e/gate/"]) {
@@ -305,5 +308,21 @@ describe("updates, dead letters and snapshots", () => {
       running: false,
       currentKeyFingerprint: "fp2",
     });
+  });
+
+  it("keeps the last successful snapshot, failure and retry time together", () => {
+    const status = {
+      settings: { enabled: true, hour_utc: 3, keep: 7, last_auto_at: "2026-12-11T03:00:00Z" },
+      running: false,
+      last_error: "busy",
+      next_retry_at: "2026-12-12T03:05:00Z",
+    };
+    expect(parseSnapshotsStatus(status)).toMatchObject({
+      settings: { lastAutoAt: status.settings.last_auto_at },
+      lastError: "busy",
+      nextRetryAt: status.next_retry_at,
+    });
+    expect(parseSnapshotsStatus({ ...status, next_retry_at: "later" })).toBeNull();
+    expect(parseSnapshotsStatus({ ...status, next_retry_at: 1 })).toBeNull();
   });
 });

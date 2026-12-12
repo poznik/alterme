@@ -297,7 +297,7 @@ func (m *Manager) updateAsync(
 	}
 	suspended = true
 
-	if err := m.saveBackupPoint(ctx, r, curMan, existingSecrets); err != nil {
+	if err := m.saveBackupPoint(ctx, name, curMan, existingSecrets); err != nil {
 		fail("бэкап", err)
 		return
 	}
@@ -351,22 +351,21 @@ func (m *Manager) updateAsync(
 
 	now := m.now().UTC()
 	next := store.Instance{
-		Name:            name,
-		Module:          r.Module,
-		Version:         newMan.Version,
-		Manifest:        newManBytes,
-		Phase:           store.PhaseReady,
-		Desired:         r.Desired,
-		Config:          cfgBytes,
-		RightsSHA256:    newHash,
-		ConsentedAt:     consentedAt,
-		DBPassword:      dbPass,
-		ProxyKey:        proxyKey,
-		Op:              store.OpNone,
-		PendingRestored: r.PendingRestored,
-		CreatedAt:       r.CreatedAt,
+		Name:         name,
+		Module:       r.Module,
+		Version:      newMan.Version,
+		Manifest:     newManBytes,
+		Phase:        store.PhaseReady,
+		Desired:      r.Desired,
+		Config:       cfgBytes,
+		RightsSHA256: newHash,
+		ConsentedAt:  consentedAt,
+		DBPassword:   dbPass,
+		ProxyKey:     proxyKey,
+		Op:           store.OpNone,
+		CreatedAt:    r.CreatedAt,
 	}
-	if err := m.store.ApplyInstanceState(ctx, next, mergedSecrets, now); err != nil {
+	if err := m.store.ApplyInstanceState(ctx, next, mergedSecrets, now, false); err != nil {
 		fail("база ядра", err)
 		return
 	}
@@ -421,7 +420,12 @@ func (m *Manager) updateAsync(
 	m.sup.Record(ctx, compName, system.KindUpdated, curMan.Version+" → "+newMan.Version, nil)
 }
 
-func (m *Manager) saveBackupPoint(ctx context.Context, r store.Instance, curMan *manifest.Manifest, secrets map[string][]byte) error {
+func (m *Manager) saveBackupPoint(ctx context.Context, name string, curMan *manifest.Manifest, secrets map[string][]byte) error {
+	// A restore may have been acknowledged while pulling the new image.
+	r, err := m.store.Instance(ctx, name)
+	if err != nil {
+		return err
+	}
 	now := m.now().UTC()
 	backupID := newBusULID(now)
 	hasDB := curMan.BackupDatabase() && m.pg != nil
@@ -492,20 +496,21 @@ func (m *Manager) saveBackupPoint(ctx context.Context, r store.Instance, curMan 
 	}
 
 	if err := m.store.AddInstanceBackup(ctx, store.InstanceBackup{
-		ID:             backupID,
-		Instance:       r.Name,
-		Module:         r.Module,
-		Version:        r.Version,
-		Manifest:       r.Manifest,
-		Config:         r.Config,
-		Secrets:        secJSON,
-		RightsSHA256:   r.RightsSHA256,
-		ConsentedAt:    r.ConsentedAt,
-		ServiceSpheres: string(spheresJSON),
-		HasDB:          hasDB,
-		HasVolume:      hasVol,
-		SizeBytes:      totalSize,
-		CreatedAt:      now,
+		ID:              backupID,
+		Instance:        r.Name,
+		Module:          r.Module,
+		Version:         r.Version,
+		Manifest:        r.Manifest,
+		Config:          r.Config,
+		Secrets:         secJSON,
+		RightsSHA256:    r.RightsSHA256,
+		ConsentedAt:     r.ConsentedAt,
+		ServiceSpheres:  string(spheresJSON),
+		HasDB:           hasDB,
+		HasVolume:       hasVol,
+		PendingRestored: r.PendingRestored,
+		SizeBytes:       totalSize,
+		CreatedAt:       now,
 	}); err != nil {
 		return err
 	}
@@ -739,22 +744,21 @@ func (m *Manager) rollbackAsync(ctx context.Context, r store.Instance, b store.I
 	}
 
 	restored := store.Instance{
-		Name:            name,
-		Module:          b.Module,
-		Version:         b.Version,
-		Manifest:        b.Manifest,
-		Phase:           store.PhaseReady,
-		Desired:         r.Desired,
-		Config:          b.Config,
-		RightsSHA256:    b.RightsSHA256,
-		ConsentedAt:     b.ConsentedAt,
-		DBPassword:      dbPass,
-		ProxyKey:        proxyKey,
-		Op:              store.OpNone,
-		PendingRestored: r.PendingRestored,
-		CreatedAt:       r.CreatedAt,
+		Name:         name,
+		Module:       b.Module,
+		Version:      b.Version,
+		Manifest:     b.Manifest,
+		Phase:        store.PhaseReady,
+		Desired:      r.Desired,
+		Config:       b.Config,
+		RightsSHA256: b.RightsSHA256,
+		ConsentedAt:  b.ConsentedAt,
+		DBPassword:   dbPass,
+		ProxyKey:     proxyKey,
+		Op:           store.OpNone,
+		CreatedAt:    r.CreatedAt,
 	}
-	if err := m.store.ApplyInstanceState(ctx, restored, secrets, now); err != nil {
+	if err := m.store.ApplyInstanceState(ctx, restored, secrets, now, b.PendingRestored); err != nil {
 		fail("база ядра", err)
 		return
 	}

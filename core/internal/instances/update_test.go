@@ -157,6 +157,13 @@ func TestUpdateAndRollbackFlow(t *testing.T) {
 	}
 
 	// 1.1 -> 2.0 succeeds with new rights_sha256.
+	if err := st.MarkAllReadyPendingRestored(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before, err := st.Instance(ctx, "notes")
+	if err != nil || before.RestoreID == "" {
+		t.Fatalf("before update: %+v, %v", before, err)
+	}
 	h20 := manifest.RightsHash(manifest.Consent(m20))
 	if _, err := mgr.Update(ctx, "notes", UpdateRequest{Version: "2.0.0", RightsSHA256: h20}); err != nil {
 		t.Fatalf("update 2.0: %v", err)
@@ -166,6 +173,11 @@ func TestUpdateAndRollbackFlow(t *testing.T) {
 	backups, err := mgr.ListBackups(ctx, "notes")
 	if err != nil || len(backups) != 2 || backups[0].Version != "1.1.0" || backups[1].Version != "1.0.0" {
 		t.Fatalf("backups = %+v, %v", backups, err)
+	}
+
+	// Version 2.0 accepted the job after the 1.1 volume was saved.
+	if ok, err := st.AcknowledgeRestored(ctx, "notes", before.RestoreID); err != nil || !ok {
+		t.Fatalf("ack after update = %v, %v", ok, err)
 	}
 
 	// Roll back to 1.1.0.
@@ -181,6 +193,26 @@ func TestUpdateAndRollbackFlow(t *testing.T) {
 	}
 	if len(unpacked) != 1 || unpacked[0] != "fake-tar" {
 		t.Fatalf("unpacked = %v", unpacked)
+	}
+	after, err := st.Instance(ctx, "notes")
+	if err != nil || !after.PendingRestored || after.RestoreID == "" || after.RestoreID == before.RestoreID {
+		t.Fatalf("expected a fresh restore request after rollback: %+v, %v", after, err)
+	}
+	if ok, err := st.AcknowledgeRestored(ctx, "notes", before.RestoreID); err != nil || ok {
+		t.Fatalf("late ack = %v, %v", ok, err)
+	}
+	if ok, err := st.AcknowledgeRestored(ctx, "notes", after.RestoreID); err != nil || !ok {
+		t.Fatalf("fresh ack = %v, %v", ok, err)
+	}
+
+	// The first backup had no pending request.
+	if _, err := mgr.Rollback(ctx, "notes", backups[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Wait()
+	first, err := st.Instance(ctx, "notes")
+	if err != nil || first.Version != "1.0.0" || first.PendingRestored || first.RestoreID != "" {
+		t.Fatalf("ordinary rollback: %+v, %v", first, err)
 	}
 }
 

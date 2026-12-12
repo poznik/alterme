@@ -214,13 +214,14 @@ function SnapshotsSection({ reloadKey }: { reloadKey: number }) {
   }, [applyStatus, reloadKey]);
 
   const running = status?.running ?? false;
+  const pollMs = running ? 3000 : status?.nextRetryAt ? 30000 : 0;
   useEffect(() => {
-    if (!running) return;
+    if (!pollMs) return;
     const timer = window.setInterval(() => {
       void load();
-    }, 3000);
+    }, pollMs);
     return () => window.clearInterval(timer);
-  }, [running, load]);
+  }, [pollMs, load]);
 
   async function onStartSnapshot() {
     setNowBusy(true);
@@ -283,10 +284,16 @@ function SnapshotsSection({ reloadKey }: { reloadKey: number }) {
           {err}
         </p>
       )}
+      {status?.settings.lastAutoAt && (
+        <p className="note">Последний успешный автоматический снимок: {formatTime(status.settings.lastAutoAt)}</p>
+      )}
       {status?.lastError && (
         <p className="error" role="alert">
           Последняя ошибка: {status.lastError}
         </p>
+      )}
+      {status?.nextRetryAt && (
+        <p className="note">Следующая попытка автоматического снимка: {formatTime(status.nextRetryAt)}</p>
       )}
       {msg && (
         <p className={msg.kind} role={msg.kind === "error" ? "alert" : "status"}>
@@ -329,9 +336,6 @@ function SnapshotsSection({ reloadKey }: { reloadKey: number }) {
           {schedBusy ? "Сохраняю…" : "Сохранить расписание"}
         </button>
       </form>
-      {status?.settings.lastAutoAt && (
-        <p className="note">Последний автоматический снимок: {formatTime(status.settings.lastAutoAt)}</p>
-      )}
 
       {status === null ? (
         !err && <p className="mute">Загружаю…</p>
