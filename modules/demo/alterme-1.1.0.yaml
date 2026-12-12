@@ -18,6 +18,7 @@ data:
 storage:
   volume: true
   database: true
+  inbox: true
 backup: [volume, database]
 config:
   type: object

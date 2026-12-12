@@ -107,6 +107,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>11.12</td><td>Обновления, мёртвые письма и снимки (<a href="core-updates.md">core-updates.md</a>): копии томов и дампы БД через одноразовые контейнеры <code>PostgresImage</code> с <code>Subpath</code> на томе <code>&lt;i&gt;-backups</code> и чистой остановкой по одному экземпляру; обновления строго вверх по semver с diff прав и 3 точками отката; DLQ по <code>MAX_DELIVERIES</code> без тела в UI; снимки <code>.tar</code> (<code>meta.json</code> + <code>payload.tar.gz.age</code> без <code>tls/</code>) с ротацией и сменой пароля; восстановление через <code>alterme-core restore</code> с очисткой сессий и сигналом <code>restored</code>.</td></tr>
 <tr><td>12.12</td><td><a href="plan-stage1.md">Этап 1</a> — сначала шесть модулей для ответов по почте в Telegram с проверкой семейного доступа. Расширения до 11 и 15 модулей проходят отдельную приёмку.</td></tr>
 <tr><td>12.12</td><td>Подтверждение восстановления — явный <code>ok</code> после короткой работы или надёжной записи задания. Результат долгой сверки виден отдельно в здоровье модуля. При сбое ядро повторяет сигнал с тем же идентификатором.</td></tr>
+<tr><td>12.12</td><td>Бюджет JetStream проверяется до установки, обновления и отката. Учитываем существующие резервы, общий поток один раз, входящий бакет только для получателя файлов. Общий лимит сохраняем.</td></tr>
 </table></div>
 
 <h2>Структура</h2>
@@ -265,6 +266,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>113 <span class="tag ok">решён</span></td><td><b>Восстановление и <code>restored</code>.</b> <code>alterme-core restore</code>, проверка по <code>meta.json</code>, очистка сессий, <code>pending_restored</code> — <a href="core-updates.md">core-updates.md</a>.</td></tr>
 <tr><td>114 <span class="tag ok">решён</span></td><td><b>Приёмка шага 8.</b> <code>demo</code> 1.0 → 1.1 → 2.0 → откат, DLQ, снимок и чистое восстановление — <a href="core-updates.md">core-updates.md</a>.</td></tr>
 <tr><td>115 <span class="tag ok">решён</span></td><td><b>Первая поставка.</b> Ответ по почте со ссылкой на источник и проверкой прав в личном и семейном чатах — <a href="plan-stage1.md">план этапа 1</a>.</td></tr>
+<tr><td>126 <span class="tag ok">решён</span></td><td><b>Бюджет JetStream.</b> Проверка резерва до выделения ресурсов, квоты по назначению — <a href="core-instances.md#потоки-и-бакеты">потоки и бакеты</a>. Уточняет решение 76.</td></tr>
 <tr><td>127 <span class="tag ok">решён</span></td><td><b>Подтверждение восстановления.</b> Повтор до явного принятия модулем — <a href="core-updates.md#подтверждение-восстановления">ядро</a> и <a href="sdk-python.md">SDK</a>.</td></tr>
 <tr><td>7 <span class="tag ok">решён</span></td><td><b>СУБД.</b> Postgres, см. решения.</td></tr>
 </table></div>

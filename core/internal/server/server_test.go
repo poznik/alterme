@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -463,6 +464,12 @@ func (f *fakeInstancesSvc) Install(_ context.Context, req instances.InstallReque
 	if req.Name == "taken" {
 		return instances.Summary{}, instances.ErrNameTaken
 	}
+	if req.Name == "full" {
+		return instances.Summary{}, fmt.Errorf("%w: не хватает 64 МиБ", instances.ErrJetStreamQuota)
+	}
+	if req.Name == "offline" {
+		return instances.Summary{}, instances.ErrQuotaUnavailable
+	}
 	f.installed = true
 	return instances.Summary{Name: req.Name, Module: req.Module, Version: req.Version, Phase: "installing", Desired: "running", State: "starting", Status: "installing"}, nil
 }
@@ -693,6 +700,14 @@ secrets:
 	}
 	if r := e.do(c, "POST", "/api/instances", map[string]any{"module": "demo", "version": "1.0.0", "name": "taken"}); r.status != http.StatusConflict {
 		t.Fatalf("conflict = %d", r.status)
+	}
+	r = e.do(c, "POST", "/api/instances", map[string]any{"module": "demo", "version": "1.0.0", "name": "full"})
+	if r.status != http.StatusConflict || r.body["error"] != "jetstream_quota" || !strings.Contains(r.raw, "64 МиБ") {
+		t.Fatalf("quota = %d %s", r.status, r.raw)
+	}
+	r = e.do(c, "POST", "/api/instances", map[string]any{"module": "demo", "version": "1.0.0", "name": "offline"})
+	if r.status != http.StatusServiceUnavailable || r.body["error"] != "unavailable" {
+		t.Fatalf("offline = %d %s", r.status, r.raw)
 	}
 	if r := e.do(c, "POST", "/api/instances", map[string]any{"module": "demo", "version": "1.0.0", "name": "demo"}); r.status != http.StatusAccepted {
 		t.Fatalf("install = %d %s", r.status, r.raw)

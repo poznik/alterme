@@ -352,6 +352,7 @@ func setupManager(t *testing.T, instancesMode, extraYAML string) (*Manager, *fak
 		Bus:          bus,
 		Catalog:      cat,
 	})
+	mgr.busUsage = emptyBusUsage
 	mgr.ensureBus = func(context.Context, string, *manifest.Manifest) error { return nil }
 	mgr.cleanupBus = func(context.Context, string, *manifest.Manifest) error { return nil }
 	return mgr, d, bus, st, mod
@@ -607,6 +608,20 @@ func TestRestoreWaitsForInstanceBusAndImage(t *testing.T) {
 	}
 	if bus.applies != 1 {
 		t.Fatalf("applied permissions %d times, want 1", bus.applies)
+	}
+	users, err := st.NATSUsers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Remove(ctx, "demo", "demo"); err != nil {
+		t.Fatal(err)
+	}
+	mgr.ensureBus = func(context.Context, string, *manifest.Manifest) error {
+		t.Fatal("recreated bus resources after removal")
+		return nil
+	}
+	if mgr.syncComponent(ctx, "demo", users) {
+		t.Fatal("stale sync registered a removed module")
 	}
 }
 

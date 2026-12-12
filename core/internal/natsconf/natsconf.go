@@ -160,7 +160,7 @@ type Settings struct {
 }
 
 // DefaultSettings are the limits until the operator can change them.
-var DefaultSettings = Settings{MaxMemoryStore: "64MB", MaxFileStore: "10GB"}
+var DefaultSettings = Settings{MaxMemoryStore: "64MB", MaxFileStore: fmt.Sprintf("%dGB", FileStoreBytes>>30)}
 
 // allowList allows the subjects given; none denies everything: an empty
 // allow list in NATS would not restrict at all.

@@ -123,18 +123,61 @@ func mustYAML(t *testing.T, id, extra string) *Manifest {
 	return m
 }
 
+func TestInboxRights(t *testing.T) {
+	sender := Instance{"sender", mustYAML(t, "sender", "provides: {events: [demo.sent.v1]}\n")}
+	receiver := Instance{"receiver", mustYAML(t, "receiver", "uses: {events: [demo.sent.v1]}\n")}
+	all := []Instance{sender, receiver}
+	for _, inst := range all {
+		for _, subject := range Rights(inst, all).Publish {
+			if strings.Contains(subject, "OBJ_in-") || strings.HasPrefix(subject, "$O.") {
+				t.Errorf("%s has unexpected permission %s", inst.Name, subject)
+			}
+		}
+	}
+	if links := Links(sender, all); len(links) != 0 {
+		t.Errorf("file links without a receiving bucket: %v", links)
+	}
+
+	all[1].Manifest = mustYAML(t, "receiver", "uses: {events: [demo.sent.v1]}\nstorage: {inbox: true}\n")
+	pub := Rights(sender, all).Publish
+	if !slices.Equal(Links(sender, all), []string{"receiver"}) ||
+		!slices.Contains(pub, "$O.in-receiver.>") ||
+		!slices.Contains(pub, "$JS.API.STREAM.INFO.OBJ_in-receiver") ||
+		slices.Contains(pub, "$JS.API.STREAM.MSG.GET.OBJ_in-receiver") {
+		t.Fatalf("sender without an inbox needs write-only access: %v", pub)
+	}
+}
+
+func TestInboxConsent(t *testing.T) {
+	if _, err := ParseYAML(demoYAML("storage: {inbox: 'true'}\n")); err == nil {
+		t.Fatal("accepted a non-boolean inbox")
+	}
+	enabled := mustYAML(t, "demo", "storage: {inbox: true}\n")
+	for _, extra := range []string{"", "storage: {inbox: false}\n"} {
+		disabled := mustYAML(t, "demo", extra)
+		if d := DiffRights(disabled, enabled); !d.NeedsConsent() || d.SameHash || len(d.Added) != 1 || d.Added[0].Kind != "storage" {
+			t.Errorf("enabling inbox: %+v", d)
+		}
+		if d := DiffRights(enabled, disabled); d.NeedsConsent() || d.SameHash || len(d.Removed) != 1 {
+			t.Errorf("disabling inbox: %+v", d)
+		}
+	}
+}
+
 func TestRights(t *testing.T) {
 	raw := Instance{"raw", mustYAML(t, "raw", `provides:
   rpc: [{interface: raw.v1, methods: [sources.check, records.get]}]
+storage: {inbox: true}
 uses:
   events: [raw.record.v1]
 `)}
 	tg := Instance{"tg", mustYAML(t, "tg", `provides:
   events: [raw.record.v1]
+storage: {inbox: true}
 uses:
   rpc: [{interface: raw.v1, methods: [sources.check]}]
 `)}
-	lonely := Instance{"lonely", mustYAML(t, "lonely", "")}
+	lonely := Instance{"lonely", mustYAML(t, "lonely", "storage: {inbox: true}\n")}
 	all := []Instance{raw, tg, lonely}
 
 	got := Rights(tg, all)

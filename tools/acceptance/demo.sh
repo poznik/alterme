@@ -175,16 +175,17 @@ PY
   [ "$started_before" = "$started_after" ] || fail "demo restarted on title update"
 }
 
-# Each instance reserves a 1 GiB bucket. Reuse the default JetStream
-# capacity by completing the whole lifecycle before installing the next version.
-for demo_name in $demo_instances; do
-  echo "Checking $demo_name"
-  version=$(demo_version "$demo_name")
-  rights=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["rights_sha256"])' < "$tmpdir/demo-$version.json")
-  req=$(demo_install_request "$demo_name" "$version" "Notebook $demo_name" "$rights")
+demo_install() {
+  rights=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["rights_sha256"])' < "$tmpdir/demo-$2.json")
+  req=$(demo_install_request "$1" "$2" "Notebook $1" "$rights")
   status=$(curl -ks -b "$jar" -o "$tmpdir/demo-install" -w '%{http_code}' \
     -H 'Content-Type: application/json' -X POST -d "$req" "$base/api/instances")
-  [ "$status" = 202 ] || fail "install $demo_name: HTTP $status $(cat "$tmpdir/demo-install")"
+  [ "$status" = "${3:-202}" ] || fail "install $1: HTTP $status $(cat "$tmpdir/demo-install")"
+}
+
+for demo_name in $demo_instances; do
+  echo "Checking $demo_name"
+  demo_install "$demo_name" "$(demo_version "$demo_name")"
   wait_for 150 instance_ok "$demo_name" || fail "$demo_name not ok: $(api "/api/instances/$demo_name" || true)"
   demo_check "$demo_name" > "$tmpdir/$demo_name-note.json" || fail "$demo_name SDK scenarios failed"
   demo_page "$demo_name" "$(demo_version "$demo_name")" "Notebook $demo_name" || fail "$demo_name signed UI"
@@ -198,5 +199,42 @@ for demo_name in $demo_instances; do
   started_after=$(docker inspect -f '{{.State.StartedAt}}' "$i-mod-$demo_name")
   [ "$started_before" != "$started_after" ] || fail "$demo_name did not restart"
   demo_check "$demo_name" "$(cat "$tmpdir/$demo_name-note.json")" >/dev/null || fail "$demo_name data did not survive restart"
+done
+
+# Read all health states from one response, including both probes.
+demo_group_ok() {
+  api /api/instances > "$tmpdir/demo-group.json" || return 1
+  python3 - "$tmpdir/demo-group.json" "$demo_instances" "$1" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as source:
+    rows = json.load(source)["instances"]
+expected = {"probe-a": "probe", "probe-b": "probe-net"}
+expected.update(dict.fromkeys(sys.argv[2].split(), "demo"))
+assert len(rows) == len(expected) == int(sys.argv[3]) + 2, rows
+assert {row["name"]: row["module"] for row in rows} == expected, rows
+for row in rows:
+    assert (row["phase"], row["state"], row["status"]) == ("ready", "running", "ok"), row
+PY
+}
+
+echo "Проверка 15 блокнотов и двух проб на штатной установке"
+# Limit concurrent starts on small CI runners. Keep the three tested versions.
+for batch in 1 2 3 4; do
+  for slot in 1 2 3; do
+    demo_name=demo-extra-$batch-$slot
+    demo_instances="$demo_instances $demo_name"
+    demo_install "$demo_name" 2.0.0
+  done
+  wait_for 150 demo_group_ok "$((3 + 3 * batch))" || fail "demo batch $batch: $(cat "$tmpdir/demo-group.json")"
+done
+
+demo_install demo-extra-4-3 2.0.0 409
+grep -q '"error":"conflict"' "$tmpdir/demo-install" || fail "duplicate name: $(cat "$tmpdir/demo-install")"
+delete_instance demo-extra-4-3
+demo_install demo-extra-4-3 2.0.0
+wait_for 150 demo_group_ok 15 || fail "demo reinstall: $(cat "$tmpdir/demo-group.json")"
+for demo_name in $demo_instances; do
   delete_instance "$demo_name"
 done

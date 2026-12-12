@@ -22,7 +22,7 @@ provides:
       methods: [notes.create, notes.get, notes.update]
   events: [demo.created.v1, audit.release.v1]
 data: {access: none, owner: true}
-storage: {volume: true, database: true}
+storage: {volume: true, database: true, inbox: true}
 backup: [volume, database]
 ui:
   port: 8080
@@ -33,7 +33,7 @@ ui:
 		t.Fatal(err)
 	}
 	demo := Instance{Name: "demo", Manifest: m}
-	probe := Instance{Name: "probe-a", Manifest: &Manifest{Uses: Uses{
+	probe := Instance{Name: "probe-a", Manifest: &Manifest{Storage: Storage{Inbox: true}, Uses: Uses{
 		RPC: []RPC{{Interface: "demo.v1", Methods: []string{"notes.create", "notes.get"}}},
 	}}}
 	all := []Instance{demo, probe}

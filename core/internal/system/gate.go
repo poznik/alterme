@@ -229,7 +229,7 @@ func (g *Gate) ensureAuditStream(ctx context.Context) {
 		Storage:    nats.FileStorage,
 		Discard:    nats.DiscardOld,
 		MaxAge:     7 * 24 * time.Hour,
-		MaxBytes:   1 << 30,
+		MaxBytes:   natsconf.AuditBytes,
 		Duplicates: 2 * time.Minute,
 	}); err == nil {
 		g.mu.Lock()

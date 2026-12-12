@@ -212,6 +212,10 @@ SDK сам создаст новый идентификатор.
 
 ## Файлы
 
+Модулю, который получает файлы, нужен `storage.inbox: true` в манифесте.
+Это относится и к получению вложения в ответ на RPC. Для отправки достаточно
+[связи с получателем](core-instances.md#учётка-модуля).
+
 ```python
 ref = await app.files.put("in-raw", path_or_bytes, content_type="audio/ogg")
 await app.publish("raw.record.v1", {..., "attachments": [ref]}, spheres=["family"])

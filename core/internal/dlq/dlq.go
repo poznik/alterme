@@ -17,11 +17,11 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/poznik/alterme/core/internal/manifest"
+	"github.com/poznik/alterme/core/internal/natsconf"
 )
 
 const (
 	deadLetterMaxAge = 30 * 24 * time.Hour
-	deadLetterBytes  = 256 << 20
 	dedupWindow      = 2 * time.Minute
 	defaultLimit     = 50
 	maxLimit         = 200
@@ -147,7 +147,7 @@ func (m *Manager) EnsureStream(ctx context.Context, nc *nats.Conn) error {
 		Storage:    nats.FileStorage,
 		Discard:    nats.DiscardOld,
 		MaxAge:     deadLetterMaxAge,
-		MaxBytes:   deadLetterBytes,
+		MaxBytes:   natsconf.DeadLetterBytes,
 		Duplicates: dedupWindow,
 	})
 	return err

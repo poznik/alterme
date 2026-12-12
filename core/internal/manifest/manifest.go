@@ -134,10 +134,11 @@ type Network struct {
 	Internet []string `json:"internet,omitempty"`
 }
 
-// Storage is the volume and database the module asks for.
+// Storage lists the storage resources requested by the module.
 type Storage struct {
 	Volume   bool `json:"volume,omitempty"`
 	Database bool `json:"database,omitempty"`
+	Inbox    bool `json:"inbox,omitempty"`
 }
 
 // BackupVolume reports whether the module has a volume included in backups.
