@@ -159,6 +159,19 @@ jobs:
         run: tools/smoke-core.sh alterme-core:smoke --no-build
       - name: acceptance test (amd64)
         run: tools/acceptance.sh alterme-core:smoke --no-build
+      - name: Stage 1 (six modules, two mailboxes, outage and cold restore)
+        env:
+          STAGE1_REPORT: ${{ runner.temp }}/stage1
+        run: tools/acceptance.sh alterme-core:smoke --no-build --stage1
+      - name: Stage 1 measurements
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage1
+          path: |
+            ${{ runner.temp }}/stage1/checks.json
+            ${{ runner.temp }}/stage1/samples.csv
+            ${{ runner.temp }}/stage1/summary.json
+          if-no-files-found: error
 
   # Pushes to main: both architectures, published only after all checks pass.
   publish:

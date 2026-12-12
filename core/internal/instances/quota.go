@@ -41,8 +41,6 @@ func (m *Manager) readBusUsage(ctx context.Context) (busUsage, error) {
 	if err != nil {
 		return usage, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	account, err := js.AccountInfo(ctx)
 	if err != nil {
 		return usage, err
@@ -152,7 +150,18 @@ func (m *Manager) reserveBus(ctx context.Context, name string, mod *manifest.Man
 	if err := plan.include(name, mod); err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	usage, err := m.busUsage(ctx)
+	// A NATS reload can briefly disable JetStream. Retry the whole snapshot once.
+	if errors.Is(err, jetstream.ErrJetStreamNotEnabled) {
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+			usage, err = m.busUsage(ctx)
+		}
+	}
 	if err != nil {
 		m.logger.Warn("read JetStream reservations", "err", err)
 		return nil, ErrQuotaUnavailable

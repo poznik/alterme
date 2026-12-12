@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/poznik/alterme/core/internal/manifest"
 	"github.com/poznik/alterme/core/internal/natsconf"
 )
@@ -56,6 +58,39 @@ func TestQuotaRejectsDifferentSubjectsWithSameStreamName(t *testing.T) {
 	}}
 	if err := plan.check(usage); !errors.Is(err, ErrStreamConflict) {
 		t.Fatalf("conflicting old stream: %v", err)
+	}
+}
+
+func TestQuotaDuringNATSReload(t *testing.T) {
+	disabled := &jetstream.APIError{Code: 503, ErrorCode: jetstream.JSErrCodeJetStreamNotEnabled}
+	for _, tc := range []struct {
+		name          string
+		first, second error
+		calls         int
+		want          error
+	}{
+		{"reload", disabled, nil, 2, nil},
+		{"still disabled", disabled, disabled, 2, ErrQuotaUnavailable},
+		{"account disabled", jetstream.ErrJetStreamNotEnabledForAccount, nil, 1, ErrQuotaUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _, _, _, mod := setupManager(t, "many", "")
+			calls := 0
+			m.busUsage = func(ctx context.Context) (busUsage, error) {
+				calls++
+				if calls == 1 {
+					return busUsage{}, tc.first
+				}
+				return busUsage{limit: natsconf.FileStoreBytes}, tc.second
+			}
+			release, err := m.reserveBus(t.Context(), "demo", mod)
+			if release != nil {
+				release()
+			}
+			if !errors.Is(err, tc.want) || calls != tc.calls || len(m.pendingBus) != 0 {
+				t.Fatalf("reserveBus: %v, reads: %d, pending: %d", err, calls, len(m.pendingBus))
+			}
+		})
 	}
 }
 
