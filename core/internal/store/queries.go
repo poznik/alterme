@@ -329,26 +329,31 @@ func (s *Store) ClearSessions(ctx context.Context) error {
 
 // SnapshotSettings holds the automatic snapshot schedule and retention.
 type SnapshotSettings struct {
-	Enabled    bool
-	HourUTC    int
-	Keep       int
-	LastAutoAt time.Time
+	Enabled       bool
+	HourUTC       int
+	Keep          int
+	LastAutoAt    time.Time
+	RetryAutoAt   time.Time
+	LastAutoError string
 }
 
 // SnapshotSettings returns the stored snapshot schedule and retention.
 func (s *Store) SnapshotSettings(ctx context.Context) (SnapshotSettings, error) {
 	var out SnapshotSettings
 	var enabled int
-	var last int64
+	var last, retry int64
 	err := s.db.QueryRowContext(ctx,
-		"SELECT enabled, hour_utc, keep, last_auto_at FROM snapshot_settings WHERE id = 1").
-		Scan(&enabled, &out.HourUTC, &out.Keep, &last)
+		"SELECT enabled, hour_utc, keep, last_auto_at, retry_auto_at, last_auto_error FROM snapshot_settings WHERE id = 1").
+		Scan(&enabled, &out.HourUTC, &out.Keep, &last, &retry, &out.LastAutoError)
 	if err != nil {
 		return out, fmt.Errorf("store: snapshot settings: %w", err)
 	}
 	out.Enabled = enabled != 0
 	if last > 0 {
 		out.LastAutoAt = fromUnix(last)
+	}
+	if retry > 0 {
+		out.RetryAutoAt = fromUnix(retry)
 	}
 	return out, nil
 }
@@ -360,20 +365,30 @@ func (s *Store) UpdateSnapshotSettings(ctx context.Context, enabled bool, hourUT
 		en = 1
 	}
 	if _, err := s.db.ExecContext(ctx,
-		"UPDATE snapshot_settings SET enabled = ?, hour_utc = ?, keep = ? WHERE id = 1",
+		`UPDATE snapshot_settings SET enabled = ?1, hour_utc = ?2, keep = ?3,
+		 retry_auto_at = CASE WHEN ?1 = 1 AND hour_utc = ?2 THEN retry_auto_at ELSE 0 END,
+		 last_auto_error = CASE WHEN ?1 = 1 AND hour_utc = ?2 THEN last_auto_error ELSE '' END
+		 WHERE id = 1`,
 		en, hourUTC, keep); err != nil {
 		return fmt.Errorf("store: update snapshot settings: %w", err)
 	}
 	return nil
 }
 
-// SetLastAutoSnapshot records when the last scheduled snapshot ran.
-func (s *Store) SetLastAutoSnapshot(ctx context.Context, at time.Time) error {
+// SetAutoSnapshotRetry records a failure only if the schedule is still active.
+func (s *Store) SetAutoSnapshotRetry(ctx context.Context, hourUTC int, at time.Time, message string) error {
 	if _, err := s.db.ExecContext(ctx,
-		"UPDATE snapshot_settings SET last_auto_at = ? WHERE id = 1", unix(at)); err != nil {
-		return fmt.Errorf("store: set last auto snapshot: %w", err)
+		`UPDATE snapshot_settings SET retry_auto_at = ?, last_auto_error = ?
+		 WHERE id = 1 AND enabled = 1 AND hour_utc = ?`, unix(at), message, hourUTC); err != nil {
+		return fmt.Errorf("store: set auto snapshot retry: %w", err)
 	}
 	return nil
+}
+
+// ClearSnapshotRetry discards a retry belonging to the source installation.
+func (s *Store) ClearSnapshotRetry(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE snapshot_settings SET retry_auto_at = 0, last_auto_error = '' WHERE id = 1")
+	return err
 }
 
 // Snapshot describes a saved encrypted installation snapshot archive.
@@ -388,12 +403,24 @@ type Snapshot struct {
 
 // AddSnapshot stores metadata of a created snapshot.
 func (s *Store) AddSnapshot(ctx context.Context, sn Snapshot) error {
-	if _, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO snapshots (id, filename, kind, size_bytes, key_fingerprint, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
 		sn.ID, sn.Filename, sn.Kind, sn.SizeBytes, sn.KeyFingerprint, unix(sn.CreatedAt)); err != nil {
 		return fmt.Errorf("store: add snapshot: %w", err)
 	}
-	return nil
+	if sn.Kind == "auto" {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE snapshot_settings SET last_auto_at = ?, retry_auto_at = 0, last_auto_error = '' WHERE id = 1`,
+			unix(sn.CreatedAt)); err != nil {
+			return fmt.Errorf("store: record successful snapshot: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 // Snapshots lists saved snapshots, newest first.

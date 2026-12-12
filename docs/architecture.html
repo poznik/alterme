@@ -62,7 +62,7 @@ dt{font-weight:600}dd{margin:0}
 <body>
 <main>
 <h1>AlterMe — архитектура</h1>
-<p class="sub">Личный помощник, self-hosted. Переработка secondme. Документ живой, обновлён 11.12.2026.</p>
+<p class="sub">Личный помощник, self-hosted. Переработка secondme. Документ живой, обновлён 12.12.2026.</p>
 
 <h2>Принятые решения</h2>
 <div class="card"><table>
@@ -105,6 +105,8 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>10.12</td><td>Экземпляры (<a href="core-instances.md">core-instances.md</a>): индекс каталога <code>catalog/index.json</code> по <code>--catalog</code>, последний удачный в SQLite; манифест читается из незапущенного контейнера, в исходниках <code>image</code> без хеша; файлы <code>/run/alterme</code> — общий том с <code>Subpath</code> на экземпляр, API Docker <code>v1.45</code>; песочница — числовой не-root пользователь образа, корень на чтение, без capabilities; интернет — сеть <code>&lt;i&gt;-internet</code> без фильтра адресов до 0б; одна внутренняя сеть; <code>provides.rpc</code> с методами и точные права без шаблонов; SDK сверяет <code>ce-source</code> с адресом; файлы — по связям; поток на тип события на 7 дней; база и роль <code>mod_&lt;экземпляр&gt;</code>; своя форма настроек и проверка на Go; нет пульса 90 с — перезапуск; удаление — всё сразу; приёмка с пробным модулем и локальным реестром.</td></tr>
 <tr><td>10.12</td><td>Вахтёр и прокси страниц (<a href="core-gate.md">core-gate.md</a>): вахтёр — системный контейнер <code>&lt;i&gt;-gate</code> (подкоманда ядра, своя SQLite <code>/data/gate.db</code>, учётка <code>gate</code>, без интернета); работает по кешу экземпляров, не встаёт при остановке ядра; права к <code>gate.v1</code> выводятся из манифеста; второй порт прокси страниц <code>--ui-listen :8444</code> с проверкой сессии, срезом cookie и HMAC-подписью <code>proxy.key</code>; стартовые сферы и <code>m_owner</code>, места вручную в 0а, служебные сферы на установке; ключ Ed25519 в базе, плановая и срочная смена; журнал выдач и отказов <code>pass_log</code> плюс <code>evt.audit.pass.v1.gate</code>; живая канарейка по <code>data.owner</code> раз в сутки через пульс <code>sys.gate.health</code>.</td></tr>
 <tr><td>11.12</td><td>Обновления, мёртвые письма и снимки (<a href="core-updates.md">core-updates.md</a>): копии томов и дампы БД через одноразовые контейнеры <code>PostgresImage</code> с <code>Subpath</code> на томе <code>&lt;i&gt;-backups</code> и чистой остановкой по одному экземпляру; обновления строго вверх по semver с diff прав и 3 точками отката; DLQ по <code>MAX_DELIVERIES</code> без тела в UI; снимки <code>.tar</code> (<code>meta.json</code> + <code>payload.tar.gz.age</code> без <code>tls/</code>) с ротацией и сменой пароля; восстановление через <code>alterme-core restore</code> с очисткой сессий и сигналом <code>restored</code>.</td></tr>
+<tr><td>12.12</td><td><a href="plan-stage1.md">Этап 1</a> — сначала шесть модулей для ответов по почте в Telegram с проверкой семейного доступа. Расширения до 11 и 15 модулей проходят отдельную приёмку.</td></tr>
+<tr><td>12.12</td><td>Подтверждение восстановления — явный <code>ok</code> после короткой работы или надёжной записи задания. Результат долгой сверки виден отдельно в здоровье модуля. При сбое ядро повторяет сигнал с тем же идентификатором.</td></tr>
 </table></div>
 
 <h2>Структура</h2>
@@ -117,7 +119,7 @@ dt{font-weight:600}dd{margin:0}
       <span class="chip">Веб-интерфейс</span><span class="chip">Документация</span><span class="chip">Снимок установки</span>
     </div>
   </div>
-  <div class="layer bus"><b>Системные компоненты: шина NATS JetStream (события · запросы · файлы на сутки) · Postgres по требованию · Вахтёр (сферы, участники, места, пропуска)</b></div>
+  <div class="layer bus"><b>Системные компоненты: шина NATS JetStream (события · запросы · файлы на сутки) · Postgres · Вахтёр (сферы, участники, места, пропуска)</b></div>
   <div class="mods">
     <div class="layer"><b>Сборщики</b><span class="chip s1">Telegram ×N</span><span class="chip s1">Почта IMAP</span><span class="chip s1">Календари CalDAV</span><span class="chip s2">Почта Exchange</span><span class="chip s2">MAX ×N</span><span class="chip">Контакты CardDAV</span><span class="chip">Jira, Confluence</span><span class="chip">Корпоративный мессенджер</span><span class="chip">Записи встреч · агент</span></div>
     <div class="layer"><b>Хранение</b><span class="chip s1">Сырьё + реестр источников</span><span class="chip s1">Знания: дерево, люди, записи</span></div>
@@ -130,7 +132,8 @@ dt{font-weight:600}dd{margin:0}
     <div class="layer"><b>Веб</b><span class="chip s1">Атлас</span></div>
   </div>
 </div>
-<p class="note">Этапы: <span class="chip s1">1 · минимальный цикл</span> <span class="chip s2">2 · паритет с secondme</span> <span class="chip">3 · потом</span>. Путь данных:</p>
+<p class="note"><span class="chip s1">1 · базовый состав и расширения</span> <span class="chip s2">2 · паритет с secondme</span> <span class="chip">3 · потом</span></p>
+<p>В <a href="plan-stage1.md">первой поставке</a> работают сборщик IMAP, сырьё, ИИ-маршрутизатор, один коннектор модели, канал Telegram и помощник. Ниже показан полный путь данных со знаниями и сводками.</p>
 <div class="flow">
   <span>Сборщик</span><i>→</i><span>Сырьё</span><i>→</i><span>Обработка</span><i>→</i><span>Знания</span><i>→</i><span>Сценарии</span><i>→</i><span>Выдача</span><i>→</i><span>Канал</span><i>⇄</i><span>Помощник</span><i>→</i><span>Инструменты модулей (по пропуску)</span>
 </div>
@@ -261,6 +264,8 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>112 <span class="tag ok">решён</span></td><td><b>Расписание, ротация и пароль снимков.</b> Сутки, 7 копий, глобальная блокировка, смена пароля с пометкой старых — <a href="core-updates.md">core-updates.md</a>.</td></tr>
 <tr><td>113 <span class="tag ok">решён</span></td><td><b>Восстановление и <code>restored</code>.</b> <code>alterme-core restore</code>, проверка по <code>meta.json</code>, очистка сессий, <code>pending_restored</code> — <a href="core-updates.md">core-updates.md</a>.</td></tr>
 <tr><td>114 <span class="tag ok">решён</span></td><td><b>Приёмка шага 8.</b> <code>demo</code> 1.0 → 1.1 → 2.0 → откат, DLQ, снимок и чистое восстановление — <a href="core-updates.md">core-updates.md</a>.</td></tr>
+<tr><td>115 <span class="tag ok">решён</span></td><td><b>Первая поставка.</b> Ответ по почте со ссылкой на источник и проверкой прав в личном и семейном чатах — <a href="plan-stage1.md">план этапа 1</a>.</td></tr>
+<tr><td>127 <span class="tag ok">решён</span></td><td><b>Подтверждение восстановления.</b> Повтор до явного принятия модулем — <a href="core-updates.md#подтверждение-восстановления">ядро</a> и <a href="sdk-python.md">SDK</a>.</td></tr>
 <tr><td>7 <span class="tag ok">решён</span></td><td><b>СУБД.</b> Postgres, см. решения.</td></tr>
 </table></div>
 
@@ -272,7 +277,7 @@ dt{font-weight:600}dd{margin:0}
 <tr><td>4 <span class="tag ok">готово</span></td><td><b>Переезд из secondme</b> — <a href="migration.md">migration.md</a>. Данные lake и знаний, порядок переключения.</td></tr>
 <tr><td>5 <span class="tag ok">готово</span></td><td><b>Ревизия сложности и оценка железа</b> — развилки 24–31, <a href="core.md">core.md</a>.</td></tr>
 <tr><td>6 <span class="tag ok">готово</span></td><td><b>Этап 0а: платформа для своих</b> — <a href="plan-stage0.md">план</a>. Все 8 шагов реализованы (PR #2–#11): ядро, системные компоненты, SDK, экземпляры, <a href="core-gate.md">вахтёр</a>, <a href="demo.md">пробный блокнот</a>, <a href="core-updates.md">обновления, мёртвые письма и шифрованный снимок</a>.</td></tr>
-<tr><td>7 <span class="tag open">дальше</span></td><td><b>Этап 1: минимальный цикл на общих модулях.</b> План этапа 1 и сборка модулей (сырьё, знания, ИИ-маршрутизатор, сборщики, обработка, сводки, выдача, канал, помощник, Атлас, наборы).</td></tr>
+<tr><td>7 <span class="tag open">дальше</span></td><td><b><a href="plan-stage1.md">Этап 1.</a></b> Проверить восстановление, квоты шины и доступ сборщика к правилам. Затем принять шесть модулей на вопросах по почте.</td></tr>
 </table></div>
 
 <h2>Из secondme</h2>

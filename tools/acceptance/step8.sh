@@ -349,13 +349,50 @@ r_comp_ready() {
   r_api /api/components | tr '{' '\n' | grep "\"name\":\"$1\"" | grep '"state":"running"' | grep -q '"health":"healthy"'
 }
 r_inst_ok() {
-  r_api "/api/instances/$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("phase")=="ready" and d.get("status")=="ok" else 1)'
+  r_api "/api/instances/$1" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["phase"] == "ready" and d["status"] == "ok" and not d.get("pending_restored")
+'
+}
+r_restore_state() {
+  r_api /api/instances/probe-a | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+state, message = sys.argv[1:]
+assert d["phase"] == "ready"
+if state == "failing":
+    assert d.get("pending_restored") is True
+else:
+    assert "pending_restored" not in d
+    assert d["status"] == state
+    assert all(c["status"] == "ok" for c in d["checks"] if c["name"] != "restore")
+check = next(c for c in d["checks"] if c["name"] == "restore")
+assert (check["status"], check["message"]) == (state, message)
+' "$1" "$2"
+}
+r_restore_job() {
+  docker exec -i "$r_install-mod-probe-a" python3 - "$1" <<'PY'
+import re, sys
+from pathlib import Path
+
+key = Path("/data/first-restore").read_text(encoding="ascii")
+assert re.fullmatch("[0-9a-f]{32}", key)
+jobs = [p.name for p in Path("/data/restore-jobs").glob("*")]
+assert jobs == ([] if sys.argv[1] == "none" else [f"{key}.{sys.argv[1]}"]), jobs
+PY
 }
 
 wait_for 180 r_comp_ready nats || fail "restored NATS not healthy"
 wait_for 180 r_comp_ready postgres || fail "restored Postgres not healthy"
 wait_for 120 r_comp_ready gate || fail "restored Gate not healthy"
-wait_for 150 r_inst_ok probe-a || fail "restored probe-a not ok: $(r_api /api/instances/probe-a || true)"
+wait_for 150 r_restore_state failing "Ошибка приёма задания" \
+  || fail "Не видна ошибка до подтверждения: $(r_api /api/instances/probe-a || true)"
+r_restore_job none || fail "Первый вызов должен сохранить только ключ восстановления"
+docker exec "$r_install-mod-probe-a" touch /data/allow-restore || fail "Не удалось разрешить повтор"
+wait_for 150 r_restore_state degraded "Идёт сверка" \
+  || fail "Повтор не подтверждён во время сверки: $(r_api /api/instances/probe-a || true)"
+r_restore_job running || fail "Ожидалось одно задание с исходным ключом"
 wait_for 150 r_inst_ok probe-b || fail "restored probe-b not ok: $(r_api /api/instances/probe-b || true)"
 wait_for 150 r_inst_ok demo-up || fail "restored demo-up not ok: $(r_api /api/instances/demo-up || true)"
 for restored_module in probe-a probe-b demo-up; do
@@ -366,6 +403,11 @@ for restored_module in probe-a probe-b demo-up; do
   [ "$(docker container inspect -f '{{.RestartCount}}' "$restored_container")" = 0 ] \
     || fail "restored $restored_module crashed during startup"
 done
+
+docker restart "$r_install-mod-probe-a" >/dev/null || fail "Не удалось перезапустить probe-a"
+wait_for 150 r_restore_state ok "Сверка завершена" \
+  || fail "Сверка не завершилась после перезапуска: $(r_api /api/instances/probe-a || true)"
+r_restore_job "done" || fail "После перезапуска ожидалось одно завершённое задание с исходным ключом"
 
 r_gate_api /api/spheres | grep -q '"id":"kids"' || fail "restored Gate missing sphere kids"
 r_gate_api /api/members | grep -q '"id":"m_alice"' || fail "restored Gate missing member m_alice"

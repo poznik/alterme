@@ -27,6 +27,7 @@ import {
 import { SchemaForm } from "../ui/SchemaForm";
 
 const pollMs = 5000;
+const pendingRestoreText = "Ждём подтверждения восстановления от модуля.";
 
 const stateTags: Record<string, { text: string; tone: string }> = {
   running: { text: "контейнер работает", tone: "ok" },
@@ -140,6 +141,7 @@ export function Modules() {
                 </code>{" "}
                 · <Tag value={inst.state} labels={stateTags} />
               </p>
+              {inst.pendingRestored && <p className="note">{pendingRestoreText}</p>}
               {inst.message && <p className="note">{inst.message}</p>}
             </section>
           ))}
@@ -487,6 +489,7 @@ function ModuleDetailView({ name }: { name: string }) {
         </code>{" "}
         · <Tag value={det.state} labels={stateTags} />
       </p>
+      {det.pendingRestored && <p className="note">{pendingRestoreText}</p>}
       {det.message && <p className="note">{det.message}</p>}
       {powerErr && (
         <p className="error" role="alert">
@@ -515,7 +518,8 @@ function ModuleDetailView({ name }: { name: string }) {
           <ul className="checks-list">
             {det.checks.map((c) => (
               <li key={c.name}>
-                <b>{c.name}</b> <Tag value={c.status} labels={statusTags} />
+                <b>{c.name === "restore" ? "Сверка данных" : c.name}</b>{" "}
+                <Tag value={c.status} labels={statusTags} />
                 {c.message && <span className="mute"> · {c.message}</span>}
               </li>
             ))}

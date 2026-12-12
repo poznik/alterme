@@ -81,23 +81,46 @@ func (f *fakeSup) DumpDatabase(_ context.Context, _, _, workSubpath, outFilename
 func (f *fakeSup) ContainerName(c string) string                        { return "alterme-" + c }
 func (f *fakeSup) Record(context.Context, string, string, string, *int) {}
 
-func TestSnapshotCreateRotateAndDownload(t *testing.T) {
-	ctx := context.Background()
+const snapPw = "another long passphrase here"
+
+func snapshotTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	ctx := t.Context()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "core.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = st.Close() }()
+	t.Cleanup(func() { _ = st.Close() })
 
-	h := auth.NewHasher(auth.Params{Memory: 1024, Time: 1, Threads: 1}, 1)
 	svc := auth.NewService(st, auth.Config{PasswordParams: auth.Params{Memory: 1024, Time: 1, Threads: 1}, SnapshotParams: auth.Params{Memory: 1024, Time: 1, Threads: 1}})
 	code, _ := svc.IssueSetupCode(ctx)
-	const snapPw = "another long passphrase here"
 	if _, _, err := svc.Setup(ctx, auth.SetupRequest{
 		Code: code, Login: "alice", Password: "correct horse battery staple", SnapshotPassword: snapPw,
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return st
+}
+
+func TestFailedAutoSnapshotIsNotASuccess(t *testing.T) {
+	ctx := t.Context()
+	st := snapshotTestStore(t)
+	now := time.Date(2026, 1, 1, 3, 55, 0, 0, time.UTC)
+	m := NewManager(Config{Store: st, Now: func() time.Time { return now }})
+	if err := m.StartCreate(ctx, "auto"); err != nil {
+		t.Fatal(err)
+	}
+	m.Wait()
+	view, err := m.Status(ctx)
+	if err != nil || view.LastError == "" || view.Settings.LastAutoAt != nil {
+		t.Fatalf("failed snapshot = %+v, %v", view, err)
+	}
+}
+
+func TestSnapshotCreateRotateAndDownload(t *testing.T) {
+	ctx := context.Background()
+	st := snapshotTestStore(t)
+	h := auth.NewHasher(auth.Params{Memory: 1024, Time: 1, Threads: 1}, 1)
 	now := time.Unix(1_765_000_000, 0).UTC()
 	if err := st.AddInstance(ctx, store.Instance{
 		Name: "notes-secret-name", Module: "demo", Version: "1.0.0",

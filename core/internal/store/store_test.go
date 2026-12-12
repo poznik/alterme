@@ -49,6 +49,7 @@ func TestMigrateExistingUIInstanceProxyKey(t *testing.T) {
 	s, path := openTemp(t)
 	if _, err := s.db.ExecContext(ctx, `
 		ALTER TABLE instances DROP COLUMN proxy_key;
+		ALTER TABLE instances DROP COLUMN restore_id;
 		ALTER TABLE instances DROP COLUMN op;
 		ALTER TABLE instances DROP COLUMN pending_restored;
 		DROP TABLE instance_backups;
@@ -255,11 +256,8 @@ func TestBackupToClearSessionsAndSnapshots(t *testing.T) {
 	if err := s.UpdateSnapshotSettings(ctx, false, 15, 3); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetLastAutoSnapshot(ctx, now); err != nil {
-		t.Fatal(err)
-	}
 	set, err = s.SnapshotSettings(ctx)
-	if err != nil || set.Enabled || set.HourUTC != 15 || set.Keep != 3 || !set.LastAutoAt.Equal(now) {
+	if err != nil || set.Enabled || set.HourUTC != 15 || set.Keep != 3 || !set.LastAutoAt.IsZero() {
 		t.Fatalf("updated settings = %+v, %v", set, err)
 	}
 

@@ -532,18 +532,76 @@ async def test_config_changed(bus, server, nc):
         assert json.loads(reply.data) == {"restart": True}
 
 
-async def test_restored(bus, server, nc):
+async def test_restored_retries_after_failure(bus, server, nc):
+    app = echo_app()
+    calls = []
+    outside = []
+    first, second = "a" * 32, "b" * 32
+
+    async def signal(restore_id):
+        body = json.dumps({"restore_id": restore_id}).encode()
+        return await nc.request("sys.echo.restored", body, timeout=2)
+
+    async def background():
+        outside.append(app.restore_id)
+        outside.append(await asyncio.to_thread(lambda: app.restore_id))
+
+    @app.on_restored
+    async def restored():
+        await asyncio.create_task(background())
+        calls.append(app.restore_id)
+        if len(calls) == 1:
+            raise RuntimeError("private detail")
+
+    async with run_module(app, instance="echo", manifest=ECHO, server=server):
+        reply = await signal(first)
+        assert reply.headers["alter-status"] == "internal"
+        assert "private detail" not in str(reply.headers)
+        assert json.loads(reply.data) == {"code": "internal", "message": "internal error"}
+        assert app.restore_id is None
+        for key in (first, second):
+            reply = await signal(key)
+            assert reply.headers["alter-status"] == "ok"
+            assert app.restore_id is None
+    assert calls == [first, first, second]
+    assert outside == [None] * 6
+
+
+@pytest.mark.parametrize("body", [b"invalid", b"[]", b'{"restore_id":42}', b'{"restore_id":"x"}'])
+async def test_restored_rejects_invalid_key(bus, server, nc, body):
     app = echo_app()
     calls = []
 
     @app.on_restored
     async def restored():
-        calls.append(True)
+        calls.append(app.restore_id)
 
     async with run_module(app, instance="echo", manifest=ECHO, server=server):
-        reply = await nc.request("sys.echo.restored", b"", timeout=2)
+        reply = await nc.request("sys.echo.restored", body, timeout=2)
+        assert reply.headers["alter-status"] == "bad_request"
+    assert not calls
+
+
+async def test_restored_without_handler(bus, server, nc):
+    async with run_module(echo_app(), instance="echo", manifest=ECHO, server=server):
+        body = json.dumps({"restore_id": "a" * 32}).encode()
+        reply = await nc.request("sys.echo.restored", body, timeout=2)
         assert reply.headers["alter-status"] == "ok"
-    assert calls == [True]
+
+
+@pytest.mark.parametrize("body", [b"", b"{}"])
+async def test_restored_legacy(bus, server, nc, body):
+    app = echo_app()
+    calls = []
+
+    @app.on_restored
+    async def restored():
+        calls.append(app.restore_id)
+
+    async with run_module(app, instance="echo", manifest=ECHO, server=server):
+        reply = await nc.request("sys.echo.restored", body, timeout=2)
+        assert reply.headers["alter-status"] == "ok"
+    assert calls == [None]
 
 
 async def test_manifest_mismatch_stops_start(bus, server):

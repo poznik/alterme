@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"path/filepath"
+	"regexp"
 	"testing"
 	"time"
 )
@@ -112,7 +115,7 @@ func TestInstanceOpsBackupsAndPendingRestored(t *testing.T) {
 	in.Version = "1.1.0"
 	in.Config = []byte(`{"a":2}`)
 	in.Op = OpNone
-	if err := s.ApplyInstanceState(ctx, in, map[string][]byte{"k2": []byte("v2")}, now); err != nil {
+	if err := s.ApplyInstanceState(ctx, in, map[string][]byte{"k2": []byte("v2")}, now, false); err != nil {
 		t.Fatal(err)
 	}
 	sec, _ := s.InstanceSecrets(ctx, "demo")
@@ -126,14 +129,98 @@ func TestInstanceOpsBackupsAndPendingRestored(t *testing.T) {
 	if !got.PendingRestored {
 		t.Fatal("expected pending_restored = true")
 	}
-	if err := s.SetInstancePendingRestored(ctx, "demo", false); err != nil {
-		t.Fatal(err)
+	if ok, err := s.AcknowledgeRestored(ctx, "demo", got.RestoreID); err != nil || !ok {
+		t.Fatalf("acknowledge = %v, %v", ok, err)
 	}
 	got, _ = s.Instance(ctx, "demo")
-	if got.PendingRestored {
+	if got.PendingRestored || got.RestoreID != "" {
 		t.Fatal("expected pending_restored = false")
 	}
 	if err := s.DeleteInstanceBackup(ctx, "01B1"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRestoreIDMigrationAndReplay(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "core.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	migrations, err := loadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations[:5] {
+		if _, err := db.ExecContext(ctx, m.sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `
+		PRAGMA user_version = 5;
+		INSERT INTO instances (name, module, version, manifest, phase, desired, config, rights_sha256, consented_at, created_at, pending_restored)
+		VALUES ('alpha', 'demo', '1.0.0', x'7b7d', 'ready', 'running', x'7b7d', '', 0, 0, 1),
+		       ('beta', 'demo', '1.0.0', x'7b7d', 'ready', 'stopped', x'7b7d', '', 0, 0, 0);
+		INSERT INTO instance_backups (id, instance, module, version, manifest, config, secrets, rights_sha256, consented_at, has_db, has_volume, created_at)
+		VALUES ('old', 'alpha', 'demo', '0.9.0', x'7b7d', x'7b7d', x'7b7d', '', 0, 0, 1, 0)
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	validID := regexp.MustCompile("^[0-9a-f]{32}$")
+	old, err := s.InstanceBackup(ctx, "alpha", "old")
+	if err != nil || old.Version != "0.9.0" || old.PendingRestored {
+		t.Fatalf("migrated backup = %+v, %v", old, err)
+	}
+	rows, err := s.Instances(ctx)
+	if err != nil || len(rows) != 2 || !rows[0].PendingRestored || !validID.MatchString(rows[0].RestoreID) ||
+		rows[1].PendingRestored || rows[1].RestoreID != "" {
+		t.Fatalf("migrated rows = %+v, %v", rows, err)
+	}
+	if err := s.MarkAllReadyPendingRestored(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.Instance(ctx, "alpha")
+	if err != nil || !a.PendingRestored || !validID.MatchString(a.RestoreID) || a.RestoreID == rows[0].RestoreID {
+		t.Fatalf("new restore = %+v, %v", a, err)
+	}
+	b, err := s.Instance(ctx, "beta")
+	if err != nil || !b.PendingRestored || !validID.MatchString(b.RestoreID) || b.RestoreID == a.RestoreID {
+		t.Fatalf("second instance = %+v, %v", b, err)
+	}
+	if err := s.ApplyInstanceState(ctx, rows[0], nil, time.Now(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	for _, tc := range []struct {
+		id   string
+		want bool
+	}{{rows[0].RestoreID, false}, {b.RestoreID, false}, {a.RestoreID, true}, {a.RestoreID, false}} {
+		if ok, err := reopened.AcknowledgeRestored(ctx, "alpha", tc.id); err != nil || ok != tc.want {
+			t.Fatalf("acknowledge %q = %v, %v, want %v", tc.id, ok, err, tc.want)
+		}
+	}
+	if err := reopened.ApplyInstanceState(ctx, a, nil, time.Now(), false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := reopened.Instance(ctx, "alpha")
+	if err != nil || got.PendingRestored || got.RestoreID != "" {
+		t.Fatalf("stale update revived a completed request: %+v, %v", got, err)
 	}
 }

@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 import signal
 import sys
 import time
@@ -159,6 +160,7 @@ class Module:
         self._on_stop: list[Callable[[], Awaitable[None]]] = []
         self._on_config: Callable[[dict[str, Any]], Awaitable[None]] | None = None
         self._on_restored: Callable[[], Awaitable[None]] | None = None
+        self._restore_ids: dict[asyncio.Task[Any], str] = {}
         self._canary: Callable[[Pass, list[str]], Awaitable[list[list[str]]]] | None = None
         self._schema_roots = [schemas_dir] if schemas_dir else []
         self._nc: Client | None = None
@@ -226,6 +228,15 @@ class Module:
     def on_restored(self, fn: F) -> F:
         self._on_restored = fn
         return fn
+
+    @property
+    def restore_id(self) -> str | None:
+        """The current restore key, scoped to the task running on_restored."""
+        try:
+            task = asyncio.current_task()
+        except RuntimeError:  # No running event loop in this thread.
+            return None
+        return self._restore_ids.get(task) if task is not None else None
 
     def canary(
         self, fn: Callable[[Pass, list[str]], Awaitable[list[list[str]]]]
@@ -763,9 +774,29 @@ class Module:
     async def _on_restored_msg(self, msg: Msg) -> None:
         if self._on_restored is not None:
             try:
+                body = envelope.decode_body(msg.data) if msg.data else {}
+                if not isinstance(body, dict):
+                    raise EnvelopeError("expected an object")
+                key = body.get("restore_id")
+                if body and (not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key)):
+                    raise EnvelopeError("invalid restore_id")
+            except EnvelopeError as exc:
+                if msg.reply:
+                    await self._reply_error(msg, BadRequest(str(exc)))
+                return
+            task = asyncio.current_task()
+            if task is not None and key is not None:
+                self._restore_ids[task] = key
+            try:
                 await self._on_restored()
             except Exception:
-                log.exception("on_restored failed")
+                log.error("on_restored failed")
+                if msg.reply:
+                    await self._reply_error(msg, Internal())
+                return
+            finally:
+                if task is not None:
+                    self._restore_ids.pop(task, None)
         if msg.reply:
             await self._reply(msg, {})
 

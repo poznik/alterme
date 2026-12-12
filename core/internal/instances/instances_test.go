@@ -464,6 +464,95 @@ secrets:
 	}
 }
 
+func TestRestoredNeedsExplicitAckForCurrentID(t *testing.T) {
+	ctx := t.Context()
+	mgr, _, _, st, _ := setupManager(t, "many", "")
+	now := time.Now().UTC()
+	if err := st.AddInstance(ctx, store.Instance{
+		Name: "demo", Module: "demo", Version: "1.0.0", Manifest: []byte("{}"),
+		Phase: store.PhaseReady, Desired: store.DesiredRunning, Config: []byte("{}"),
+		ConsentedAt: now, CreatedAt: now,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkAllReadyPendingRestored(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r, err := st.Instance(ctx, "demo")
+	if err != nil || r.RestoreID == "" {
+		t.Fatalf("restore ID = %q, %v", r.RestoreID, err)
+	}
+	id := r.RestoreID
+	pulse := &nats.Msg{Subject: "sys.demo.health", Data: []byte(`{"status":"ok"}`)}
+	var calls int
+	for i, tc := range []struct {
+		status  string
+		err     error
+		replace bool
+	}{
+		{err: context.DeadlineExceeded},
+		{},
+		{status: "error"},
+		{status: "ok", replace: true},
+		{status: "ok"},
+	} {
+		want := `{"restore_id":"` + id + `"}`
+		mgr.requestRestored = func(req context.Context, subject string, data []byte) (*nats.Msg, error) {
+			calls++
+			if calls != i+1 {
+				t.Errorf("unexpected request %d on attempt %d", calls, i+1)
+				return nil, nats.ErrDisconnected
+			}
+			if subject != "sys.demo.restored" || string(data) != want {
+				t.Errorf("request = %s %s, want sys.demo.restored %s", subject, data, want)
+			}
+			if deadline, ok := req.Deadline(); !ok || time.Until(deadline) > 10*time.Second || time.Until(deadline) < 9*time.Second {
+				t.Errorf("unexpected deadline %v", deadline)
+			}
+			// A second pulse while waiting must not trigger another request.
+			mgr.handleHealthMsg(pulse)
+			if tc.replace {
+				if err := st.MarkAllReadyPendingRestored(ctx); err != nil {
+					t.Error(err)
+				}
+			}
+			reply := &nats.Msg{Header: nats.Header{}}
+			if tc.status != "" {
+				reply.Header.Set("alter-status", tc.status)
+			}
+			return reply, tc.err
+		}
+		mgr.handleHealthMsg(pulse)
+		mgr.Wait()
+		if tc.replace {
+			next, err := st.Instance(ctx, "demo")
+			if err != nil || next.RestoreID == "" || next.RestoreID == id {
+				t.Fatalf("new restore ID = %q, %v", next.RestoreID, err)
+			}
+			id = next.RestoreID
+		}
+		pending := tc.status != "ok" || tc.replace
+		rows, err := mgr.List(ctx)
+		if err != nil || len(rows) != 1 || rows[0].PendingRestored != pending {
+			t.Fatalf("summary after %+v = %+v, %v", tc, rows, err)
+		}
+		body, err := json.Marshal(rows)
+		if err != nil || bytes.Contains(body, []byte(`"pending_restored"`)) != pending || bytes.Contains(body, []byte("restore_id")) {
+			t.Fatalf("unexpected summary JSON %s, %v", body, err)
+		}
+	}
+	mgr.handleHealthMsg(pulse)
+	mgr.Wait()
+	if calls != 5 {
+		t.Fatalf("requests = %d, want 5", calls)
+	}
+	events, err := st.ComponentEvents(ctx, 10, 0)
+	if err != nil || len(events) != 1 || events[0].Kind != system.KindRestored ||
+		!strings.Contains(events[0].Message, "принял сигнал") {
+		t.Fatalf("journal = %+v, %v", events, err)
+	}
+}
+
 func TestRestoreWaitsForInstanceBusAndImage(t *testing.T) {
 	ctx := t.Context()
 	mgr, d, bus, st, mod := setupManager(t, "many", "")
