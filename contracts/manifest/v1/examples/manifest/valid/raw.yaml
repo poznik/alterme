@@ -1,0 +1,15 @@
+manifest: 1
+id: raw
+version: 1.0.0
+name: Сырьё
+summary: Принимает сообщения и проверяет правила источников.
+kind: storage
+license: Apache-2.0
+image: ghcr.io/example/raw
+instances: one
+data: {access: none, owner: true}
+storage: {inbox: true, database: true, volume: true}
+provides:
+  rpc: [{interface: raw.v1, methods: [sources.check, receipts.get, records.get]}]
+uses:
+  events: [raw.record.v1]

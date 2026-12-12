@@ -1,0 +1,18 @@
+{
+  "source_key": "folder:INBOX",
+  "revision": 2,
+  "external_id": "42",
+  "external_version": "1",
+  "kind": "message",
+  "at": "2026-12-10T05:58:41Z",
+  "body": {"text": ""},
+  "attachments": [
+    {
+      "bucket": "in-raw",
+      "key": "00000000000000000000000001",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "content_type": "text/plain"
+    }
+  ]
+}

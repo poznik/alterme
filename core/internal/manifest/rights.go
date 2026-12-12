@@ -56,6 +56,21 @@ func rpcSubject(iface, method string) string {
 	return "rpc." + name + "." + ver + "." + method
 }
 
+func collectorMethod(method string) bool {
+	return method == "sources.check" || method == "receipts.get"
+}
+
+// A dotted method can also spell an addressed call. Check the final subject
+// so that neither form can recreate a disabled collector endpoint.
+func reservedCollectorSubject(subject string) bool {
+	method, raw := strings.CutPrefix(subject, "rpc.raw.v1.")
+	if !raw {
+		return false
+	}
+	last := strings.LastIndexByte(method, '.')
+	return collectorMethod(method) || last >= 0 && collectorMethod(method[:last])
+}
+
 // EventSubject is the address an instance publishes an event type on.
 func EventSubject(eventType, instance string) string { return "evt." + eventType + "." + instance }
 
@@ -136,15 +151,52 @@ func calledMethods(r RPC, all []Instance) []string {
 	return sortedKeys(set)
 }
 
+// The requester chooses the reply address. Limit replies to caller inboxes
+// instead of letting an incoming message grant arbitrary publish permissions.
+func canCall(caller, provider *Manifest) bool {
+	for _, r := range caller.Uses.RPC {
+		for _, p := range provider.Provides.RPC {
+			if p.Interface != r.Interface {
+				continue
+			}
+			for _, method := range p.Methods {
+				if r.Interface == "raw.v1" && !caller.mayCallRaw(method) {
+					continue
+				}
+				if len(r.Methods) == 0 || contains(r.Methods, method) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (m *Manifest) mayCallRaw(method string) bool {
+	if collectorMethod(method) {
+		return m.Kind == "collector"
+	}
+	return m.Kind != "collector" && m.Data.Access != "none"
+}
+
 // Rights are the bus permissions of self among all installed instances (self
-// included). Every entry is an exact address: no wildcard reaches someone
-// else's address. See docs/core-instances.md, "Учётка модуля".
+// included). Only the raw provider subscribes across collector identities.
+// See docs/core-instances.md, "Учётка модуля".
 func Rights(self Instance, all []Instance) Permissions {
 	s, m := self.Name, self.Manifest
 	pub := map[string]bool{
+		"_INBOX.core.>":                       true,
 		"sys." + s + ".>":                     true,
 		EventSubject("sys.dead-letter.v1", s): true,
 		"$JS.API.STREAM.NAMES":                true,
+	}
+	if m.Data.Owner {
+		pub["_INBOX.gate.>"] = true
+	}
+	for _, caller := range all {
+		if canCall(caller.Manifest, m) {
+			pub["_INBOX."+caller.Name+".>"] = true
+		}
 	}
 	sub := map[string]bool{
 		"_INBOX." + s + ".>": true,
@@ -154,17 +206,41 @@ func Rights(self Instance, all []Instance) Permissions {
 		name, ver := splitInterface(r.Interface)
 		for _, method := range r.Methods {
 			base := rpcSubject(r.Interface, method)
-			sub[base+" "+name+"."+ver] = true
-			sub[base+"."+s] = true
+			if r.Interface == "raw.v1" && collectorMethod(method) {
+				sub[base+"._from.* raw.v1"] = true
+				continue
+			}
+			if !reservedCollectorSubject(base) {
+				sub[base+" "+name+"."+ver] = true
+			}
+			if addressed := base + "." + s; !reservedCollectorSubject(addressed) {
+				sub[addressed] = true
+			}
 		}
 	}
 	for _, r := range m.Uses.RPC {
+		if r.Interface == "raw.v1" && m.Kind == "collector" {
+			// Never expand an omitted list to all methods of the provider.
+			for _, method := range r.Methods {
+				if collectorMethod(method) {
+					pub[rpcSubject(r.Interface, method)+"._from."+s] = true
+				}
+			}
+			continue
+		}
 		for _, method := range calledMethods(r, all) {
+			if r.Interface == "raw.v1" && !m.mayCallRaw(method) {
+				continue
+			}
 			base := rpcSubject(r.Interface, method)
+			if reservedCollectorSubject(base) {
+				continue
+			}
 			pub[base] = true
 			for _, p := range all {
-				if p.Manifest.providesMethod(r.Interface, method) {
-					pub[base+"."+p.Name] = true
+				addressed := base + "." + p.Name
+				if p.Manifest.providesMethod(r.Interface, method) && !reservedCollectorSubject(addressed) {
+					pub[addressed] = true
 				}
 			}
 		}
@@ -209,7 +285,7 @@ func Rights(self Instance, all []Instance) Permissions {
 	if m.providesInterface("channel.v1") {
 		pub["rpc.gate.v1.places.list"] = true
 	}
-	return Permissions{Publish: sortedKeys(pub), Subscribe: sortedKeys(sub), AllowResponses: true}
+	return Permissions{Publish: sortedKeys(pub), Subscribe: sortedKeys(sub)}
 }
 
 // GatePermissions returns the exact bus permissions of the gatekeeper system container.

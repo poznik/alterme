@@ -165,25 +165,25 @@ func TestInboxConsent(t *testing.T) {
 }
 
 func TestRights(t *testing.T) {
-	raw := Instance{"raw", mustYAML(t, "raw", `provides:
-  rpc: [{interface: raw.v1, methods: [sources.check, records.get]}]
+	demo := Instance{"demo", mustYAML(t, "demo", `provides:
+  rpc: [{interface: demo.v1, methods: [sources.check, records.get]}]
 storage: {inbox: true}
 uses:
-  events: [raw.record.v1]
+  events: [demo.record.v1]
 `)}
 	tg := Instance{"tg", mustYAML(t, "tg", `provides:
-  events: [raw.record.v1]
+  events: [demo.record.v1]
 storage: {inbox: true}
 uses:
-  rpc: [{interface: raw.v1, methods: [sources.check]}]
+  rpc: [{interface: demo.v1, methods: [sources.check]}]
 `)}
 	lonely := Instance{"lonely", mustYAML(t, "lonely", "storage: {inbox: true}\n")}
-	all := []Instance{raw, tg, lonely}
+	all := []Instance{demo, tg, lonely}
 
 	got := Rights(tg, all)
 	for _, want := range []string{
-		"evt.raw.record.v1.tg", "rpc.raw.v1.sources.check", "rpc.raw.v1.sources.check.raw",
-		"sys.tg.>", "evt.sys.dead-letter.v1.tg", "$O.in-raw.>", "$JS.API.STREAM.INFO.OBJ_in-raw",
+		"evt.demo.record.v1.tg", "rpc.demo.v1.sources.check", "rpc.demo.v1.sources.check.demo",
+		"sys.tg.>", "evt.sys.dead-letter.v1.tg", "$O.in-demo.>", "$JS.API.STREAM.INFO.OBJ_in-demo",
 		"$JS.API.STREAM.MSG.GET.OBJ_in-tg", "rpc.gate.v1.keys",
 	} {
 		if !slices.Contains(got.Publish, want) {
@@ -191,8 +191,8 @@ uses:
 		}
 	}
 	for _, never := range []string{
-		"rpc.raw.v1.records.get", "rpc.raw.v1.records.get.raw", "evt.raw.record.v1.raw",
-		"sys.raw.>", "$O.in-lonely.>", "$JS.API.STREAM.MSG.GET.OBJ_in-raw", ">",
+		"rpc.demo.v1.records.get", "rpc.demo.v1.records.get.demo", "evt.demo.record.v1.demo",
+		"sys.demo.>", "$O.in-lonely.>", "$JS.API.STREAM.MSG.GET.OBJ_in-demo", ">",
 	} {
 		if slices.Contains(got.Publish, never) {
 			t.Errorf("tg can publish %s", never)
@@ -202,21 +202,21 @@ uses:
 		t.Errorf("tg subscribe: %v", got.Subscribe)
 	}
 
-	got = Rights(raw, all)
+	got = Rights(demo, all)
 	for _, want := range []string{
-		"rpc.raw.v1.sources.check raw.v1", "rpc.raw.v1.sources.check.raw",
-		"rpc.raw.v1.records.get raw.v1", "rpc.raw.v1.records.get.raw",
+		"rpc.demo.v1.sources.check demo.v1", "rpc.demo.v1.sources.check.demo",
+		"rpc.demo.v1.records.get demo.v1", "rpc.demo.v1.records.get.demo",
 	} {
 		if !slices.Contains(got.Subscribe, want) {
-			t.Errorf("raw cannot subscribe %s", want)
+			t.Errorf("demo cannot subscribe %s", want)
 		}
 	}
 	for _, want := range []string{
-		"$JS.API.CONSUMER.MSG.NEXT.RAW_RECORD_V1.raw--raw-record-v1", "$JS.ACK.RAW_RECORD_V1.raw--raw-record-v1.>",
+		"$JS.API.CONSUMER.MSG.NEXT.DEMO_RECORD_V1.demo--demo-record-v1", "$JS.ACK.DEMO_RECORD_V1.demo--demo-record-v1.>",
 		"$O.in-tg.>",
 	} {
 		if !slices.Contains(got.Publish, want) {
-			t.Errorf("raw cannot publish %s", want)
+			t.Errorf("demo cannot publish %s", want)
 		}
 	}
 	for _, p := range append(got.Publish, got.Subscribe...) {
@@ -228,18 +228,117 @@ uses:
 	if l := Links(lonely, all); len(l) != 0 {
 		t.Errorf("lonely links: %v", l)
 	}
-	if l := Links(raw, all); !slices.Equal(l, []string{"tg"}) {
-		t.Errorf("raw links: %v", l)
+	if l := Links(demo, all); !slices.Equal(l, []string{"tg"}) {
+		t.Errorf("demo links: %v", l)
 	}
 }
 
 func TestAllMethodsOfProviders(t *testing.T) {
-	raw := Instance{"raw", mustYAML(t, "raw", "provides:\n  rpc: [{interface: raw.v1, methods: [a, b]}]\n")}
-	user := Instance{"user", mustYAML(t, "user", "uses:\n  rpc: [{interface: raw.v1}]\n")}
-	got := Rights(user, []Instance{raw, user})
-	for _, want := range []string{"rpc.raw.v1.a", "rpc.raw.v1.a.raw", "rpc.raw.v1.b.raw"} {
+	demo := Instance{"demo", mustYAML(t, "demo", "provides:\n  rpc: [{interface: demo.v1, methods: [a, b]}]\n")}
+	user := Instance{"user", mustYAML(t, "user", "uses:\n  rpc: [{interface: demo.v1}]\n")}
+	got := Rights(user, []Instance{demo, user})
+	for _, want := range []string{"rpc.demo.v1.a", "rpc.demo.v1.a.demo", "rpc.demo.v1.b.demo"} {
 		if !slices.Contains(got.Publish, want) {
 			t.Errorf("user cannot publish %s", want)
+		}
+	}
+}
+
+func TestIngestRights(t *testing.T) {
+	collector := strings.Replace(string(demoYAML(`provides:
+  events: [raw.record.v1]
+uses:
+  rpc: [{interface: raw.v1, methods: [sources.check]}]
+`)), "kind: other", "kind: collector", 1)
+	raw := strings.NewReplacer("id: demo", "id: raw", "instances: many", "instances: one",
+		"access: none", "access: none, owner: true").Replace(string(demoYAML(`provides:
+  rpc: [{interface: raw.v1, methods: [sources.check, receipts.get, records.get]}]
+uses:
+  events: [raw.record.v1]
+storage: {inbox: true}
+`)))
+	parse := func(name, doc string) Instance {
+		t.Helper()
+		m, err := ParseYAML([]byte(doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Instance{name, m}
+	}
+	writer := parse("writer", collector)
+	owner := parse("archive", raw)
+	readDoc := string(demoYAML("uses: {rpc: [{interface: raw.v1}]}"))
+	reader := parse("reader", strings.Replace(readDoc, "access: none", "access: pass", 1))
+	blocked := parse("blocked", readDoc)
+	all := []Instance{writer, owner, reader, blocked}
+	checkRPC := func(rights []string, want ...string) {
+		t.Helper()
+		var got []string
+		for _, subject := range rights {
+			if strings.HasPrefix(subject, "rpc.raw.v1.") {
+				got = append(got, subject)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("raw RPC rights = %v, want %v", got, want)
+		}
+	}
+	pub := Rights(writer, all).Publish
+	checkRPC(pub, "rpc.raw.v1.sources.check._from.writer")
+	if !slices.Contains(pub, "evt.raw.record.v1.writer") || !slices.Contains(pub, "$O.in-archive.>") {
+		t.Errorf("missing collector rights: %v", pub)
+	}
+	checkRPC(Rights(owner, all).Subscribe, "rpc.raw.v1.receipts.get._from.* raw.v1",
+		"rpc.raw.v1.records.get raw.v1", "rpc.raw.v1.records.get.archive", "rpc.raw.v1.sources.check._from.* raw.v1")
+	checkRPC(Rights(reader, all).Publish, "rpc.raw.v1.records.get", "rpc.raw.v1.records.get.archive")
+	checkRPC(Rights(blocked, all).Publish)
+	for _, inst := range all {
+		if Rights(inst, all).AllowResponses {
+			t.Fatalf("unrestricted responses for %s", inst.Name)
+		}
+	}
+	replies := Rights(owner, all).Publish
+	for _, inbox := range []string{"_INBOX.core.>", "_INBOX.gate.>", "_INBOX.writer.>", "_INBOX.reader.>"} {
+		if !slices.Contains(replies, inbox) {
+			t.Errorf("missing reply permission %s", inbox)
+		}
+	}
+	if slices.Contains(replies, "_INBOX.blocked.>") || slices.Contains(pub, "_INBOX.reader.>") {
+		t.Error("unexpected reply permission")
+	}
+	// A dotted method must not recreate an addressed call. Likewise a
+	// provider named "check" must not turn "sources" into "sources.check".
+	alias := parse("alias", strings.Replace(string(demoYAML("uses: {rpc: [{interface: raw.v1, methods: [receipts.get.archive, sources]}]}")), "access: none", "access: pass", 1))
+	short := parse("check", strings.Replace(raw, "records.get", "sources", 1))
+	checkRPC(Rights(alias, []Instance{alias, short}).Publish, "rpc.raw.v1.sources")
+
+	for _, tc := range []struct{ doc, old, replacement string }{
+		{collector, "access: none", "access: pass"},
+		{collector, "access: none", "access: service"},
+		{collector, ", methods: [sources.check]", ""},
+		{collector, "sources.check", "sources.check, records.get"},
+		{collector, "sources.check", "sources.check._from.other"},
+		{collector, "uses:", "uses:\n  events: [raw.record.v1]"},
+		{collector, "kind: collector", "kind: other"},
+		{raw, "id: raw", "id: other"},
+		{raw, "instances: one", "instances: many"},
+		{raw, "owner: true", "owner: false"},
+		{raw, "inbox: true", "inbox: false"},
+		{raw, "kind: other", "kind: collector"},
+	} {
+		doc := strings.Replace(tc.doc, tc.old, tc.replacement, 1)
+		if _, err := ParseYAML([]byte(doc)); !errors.Is(err, ErrInvalid) {
+			t.Errorf("replacing %q with %q: %v", tc.old, tc.replacement, err)
+		}
+	}
+	for _, extra := range []string{
+		"uses: {events: [raw.record.v1]}",
+		"provides: {events: [raw.record.v1]}",
+		"provides: {rpc: [{interface: raw.v1, methods: [records.get]}]}",
+		"uses: {rpc: [{interface: raw.v1, methods: [receipts.get]}]}",
+	} {
+		if _, err := ParseYAML(demoYAML(extra)); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", extra, err)
 		}
 	}
 }

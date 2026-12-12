@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,18 @@ def find(roots: list[Path], interface: str, version: str, name: str) -> Draft202
         if validator is not None:
             return validator
     return None
+
+
+def valid_record(body: Any) -> bool:
+    """The bundled schema checks UTC syntax. Also reject impossible calendar dates."""
+    validator = find([], "raw", "v1", "record")
+    if validator is None or not validator.is_valid(body):
+        return False
+    try:
+        date.fromisoformat(body["at"][:10])
+    except ValueError:
+        return False
+    return True
 
 
 def errors(validator: Draft202012Validator, body: Any) -> list[str]:

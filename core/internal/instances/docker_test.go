@@ -62,13 +62,13 @@ func ensureDockerImage(t *testing.T, ctx context.Context, d *docker.Client, ref 
 
 type natsViolationTracker struct {
 	mu   sync.Mutex
-	errs []string
+	errs []error
 }
 
 func (v *natsViolationTracker) handler(_ *nats.Conn, _ *nats.Subscription, err error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.errs = append(v.errs, err.Error())
+	v.errs = append(v.errs, err)
 }
 
 func (v *natsViolationTracker) count() int {
@@ -105,13 +105,24 @@ func expectPermViolation(t *testing.T, nc *nats.Conn, tr *natsViolationTracker, 
 	t.Helper()
 	before := tr.count()
 	err := fn()
-	if err != nil {
+	if errors.Is(err, nats.ErrPermissionViolation) {
 		return
 	}
-	_ = nc.FlushTimeout(2 * time.Second)
+	if err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
+	if err := nc.FlushTimeout(2 * time.Second); err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		if tr.count() > before {
+			tr.mu.Lock()
+			err := tr.errs[before]
+			tr.mu.Unlock()
+			if !errors.Is(err, nats.ErrPermissionViolation) {
+				t.Fatalf("%s: %v", label, err)
+			}
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -135,7 +146,7 @@ func TestDockerNATSIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	usersMap := map[string]store.NATSUser{}
-	for _, instName := range []string{"a", "b", "c"} {
+	for _, instName := range []string{"a", "b", "c", "first", "second", "archive"} {
 		u, err := natsconf.NewUser(natsconf.ModuleUser(instName), natsconf.AccountApp, now)
 		if err != nil {
 			t.Fatal(err)
@@ -188,10 +199,46 @@ image: ghcr.io/example/c
 instances: many
 data: {access: none}
 `))
+	collector, err := manifest.ParseYAML([]byte(`manifest: 1
+id: demo
+version: 1.0.0
+name: Demo
+summary: Demo
+kind: collector
+license: Apache-2.0
+image: ghcr.io/example/demo
+instances: many
+provides: {events: [raw.record.v1]}
+uses: {rpc: [{interface: raw.v1, methods: [sources.check, receipts.get]}]}
+data: {access: none}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := manifest.ParseYAML([]byte(`manifest: 1
+id: raw
+version: 1.0.0
+name: Raw
+summary: Raw
+kind: storage
+license: Apache-2.0
+image: ghcr.io/example/raw
+instances: one
+provides: {rpc: [{interface: raw.v1, methods: [sources.check, receipts.get, records.get]}]}
+uses: {events: [raw.record.v1]}
+data: {access: none, owner: true}
+storage: {inbox: true}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	all := []manifest.Instance{
 		{Name: "a", Manifest: manA},
 		{Name: "b", Manifest: manB},
 		{Name: "c", Manifest: manC},
+		{Name: "first", Manifest: collector},
+		{Name: "second", Manifest: collector},
+		{Name: "archive", Manifest: archive},
 	}
 	perms := map[string]manifest.Permissions{}
 	for _, self := range all {
@@ -354,7 +401,70 @@ data: {access: none}
 	if trB.count() != 0 {
 		t.Fatalf("unexpected violations on b: %v", trB.errs)
 	}
+	t.Run("collectors", func(t *testing.T) { testCollectorIsolation(t, url, usersMap) })
 	t.Run("quota", func(t *testing.T) { testDockerBusQuota(t, coreNC) })
+}
+
+func testCollectorIsolation(t *testing.T, url string, users map[string]store.NATSUser) {
+	raw, _ := connectModuleNATS(t, url, "archive", users["archive"])
+	methods := []string{"rpc.raw.v1.sources.check", "rpc.raw.v1.receipts.get"}
+	for _, method := range methods {
+		if _, err := raw.QueueSubscribe(method+"._from.*", "raw.v1", func(msg *nats.Msg) {
+			_ = msg.Respond([]byte(msg.Subject))
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := raw.FlushTimeout(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	js, err := raw.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer := manifest.ConsumerName("archive", "raw.record.v1")
+	records, err := js.PullSubscribe("evt.raw.record.v1.*", consumer, nats.Bind("RAW_RECORD_V1", consumer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for self, other := range map[string]string{"first": "second", "second": "first"} {
+		nc, tr := connectModuleNATS(t, url, self, users[self])
+		event := manifest.EventSubject("raw.record.v1", self)
+		if err := nc.Publish(event, []byte("{}")); err != nil {
+			t.Fatal(err)
+		}
+		msgs, err := records.Fetch(1, nats.MaxWait(2*time.Second))
+		if err != nil || len(msgs) != 1 || msgs[0].Subject != event {
+			t.Fatalf("archive did not receive %s: %v", event, err)
+		}
+		if err := msgs[0].AckSync(); err != nil {
+			t.Fatal(err)
+		}
+		deny := func(subject string) {
+			t.Helper()
+			expectPermViolation(t, nc, tr, self+" publish "+subject, func() error {
+				return nc.Publish(subject, []byte("{}"))
+			})
+		}
+		for _, method := range methods {
+			own := method + "._from." + self
+			if reply, err := nc.Request(own, nil, 2*time.Second); err != nil || string(reply.Data) != own {
+				t.Fatalf("%s request failed: %v", own, err)
+			}
+			deny(method + "._from." + other)
+			deny(method)
+			deny(method + ".archive")
+		}
+		deny("rpc.raw.v1.records.get")
+		deny("_INBOX." + other + ".reply")
+		deny("evt.raw.record.v1." + other)
+		deny("$JS.API.CONSUMER.MSG.NEXT.RAW_RECORD_V1.archive--raw-record-v1")
+		deny("$JS.API.STREAM.MSG.GET.RAW_RECORD_V1")
+		expectPermViolation(t, nc, tr, self+" read records", func() error {
+			_, err := nc.SubscribeSync("evt.raw.record.v1." + other)
+			return err
+		})
+	}
 }
 
 type connectedBus struct {
@@ -370,8 +480,8 @@ func testDockerBusQuota(t *testing.T, nc *nats.Conn) {
 	m.bus = &connectedBus{nc: nc}
 	m.busUsage = m.readBusUsage
 	usage, err := m.readBusUsage(ctx)
-	// Only B receives files. A and B share one event stream. C has neither.
-	if err != nil || len(usage.existing) != 3 || len(usage.existing["OBJ_in-b"]) == 0 || usage.reserved != (256+256+64)<<20 {
+	// Dead letters, two inboxes (B and archive), demo events and raw records.
+	if err != nil || len(usage.existing) != 5 || len(usage.existing["OBJ_in-b"]) == 0 || usage.reserved != (256+2*256+64+1024)<<20 {
 		t.Fatalf("live usage = %+v, %v", usage, err)
 	}
 	js, err := nc.JetStream(nats.Context(ctx))
@@ -393,7 +503,7 @@ func testDockerBusQuota(t *testing.T, nc *nats.Conn) {
 	if rows, err := st.Instances(ctx); err != nil || len(rows) != 0 {
 		t.Fatalf("unexpected instances: %v, %v", rows, err)
 	}
-	if info, err := js.AccountInfo(); err != nil || info.Streams != 4 {
+	if info, err := js.AccountInfo(); err != nil || info.Streams != 6 {
 		t.Fatalf("unexpected streams: %+v, %v", info, err)
 	}
 	if err := cleanupInstanceBus(ctx, nc, "b", nil); err != nil {
