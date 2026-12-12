@@ -23,9 +23,10 @@ func newProxyKey() []byte {
 
 // UIUpstream describes the signed HTTP route to a running instance.
 type UIUpstream struct {
-	URL   *url.URL
-	Key   []byte
-	Pages []manifest.UIPage
+	ModuleID string
+	URL      *url.URL
+	Key      []byte
+	Pages    []manifest.UIPage
 }
 
 // ResolveUI locates the instance's declared UI on the installation network.
@@ -53,9 +54,10 @@ func (m *Manager) ResolveUI(ctx context.Context, name string) (*UIUpstream, erro
 	}
 	host := m.sup.ContainerName(componentName(name))
 	return &UIUpstream{
-		URL:   &url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(man.UI.Port))},
-		Key:   r.ProxyKey,
-		Pages: man.UI.Pages,
+		ModuleID: man.ID,
+		URL:      &url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(man.UI.Port))},
+		Key:      r.ProxyKey,
+		Pages:    man.UI.Pages,
 	}, nil
 }
 

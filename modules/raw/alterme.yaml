@@ -1,0 +1,34 @@
+manifest: 1
+id: raw
+version: 1.0.0
+name: Сырьё
+summary: Хранит письма и вложения, управляет источниками и ищет сообщения в разрешённых сферах.
+kind: storage
+license: Apache-2.0
+image: 127.0.0.1:5000/alterme-raw
+instances: one
+provides:
+  rpc:
+    - interface: raw.v1
+      methods:
+        - sources.check
+        - receipts.get
+        - records.get
+        - records.open
+        - records.history
+        - records.search
+        - records.thread
+        - records.attachment
+        - records.since
+        - sources.list
+        - stats
+  events: [raw.stored.v1, raw.relabeled.v1, audit.release.v1]
+uses:
+  events: [raw.record.v1]
+data: {access: none, owner: true}
+storage: {database: true, volume: true, inbox: true}
+backup: [database, volume]
+ui:
+  port: 8080
+  pages:
+    - {path: /sources, title: Источники, form: true}

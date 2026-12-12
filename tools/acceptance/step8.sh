@@ -300,9 +300,10 @@ grep -q 'неверный пароль снимков' "$tmpdir/restore-bad.log"
 "$here/dev-down.sh" "$r_install" --volumes >/dev/null || fail "tear down wrong password attempt"
 
 # 4. Delete demo-up and confirm rollback backups directory was removed.
-for module in probe-a probe-b demo-up; do
+for module in probe-a probe-b demo-up archive; do
   docker container inspect -f '{{.Config.Image}}' "$i-mod-$module" > "$tmpdir/$module.image"
 done
+delete_instance archive
 delete_instance demo-up
 if docker run --rm -v "$i-backups:/backups:ro" python:3.12-slim test -e /backups/updates/demo-up; then
   fail "backup directory /backups/updates/demo-up left after instance delete"
@@ -395,7 +396,8 @@ wait_for 150 r_restore_state degraded "Идёт сверка" \
 r_restore_job running || fail "Ожидалось одно задание с исходным ключом"
 wait_for 150 r_inst_ok probe-b || fail "restored probe-b not ok: $(r_api /api/instances/probe-b || true)"
 wait_for 150 r_inst_ok demo-up || fail "restored demo-up not ok: $(r_api /api/instances/demo-up || true)"
-for restored_module in probe-a probe-b demo-up; do
+wait_for 150 r_inst_ok archive || fail "restored raw not healthy"
+for restored_module in probe-a probe-b demo-up archive; do
   restored_container="$r_install-mod-$restored_module"
   expected_image=$(cat "$tmpdir/$restored_module.image")
   [ "$(docker container inspect -f '{{.Config.Image}}' "$restored_container")" = "$expected_image" ] \
@@ -414,6 +416,11 @@ r_gate_api /api/members | grep -q '"id":"m_alice"' || fail "restored Gate missin
 r_gate_api /api/members | grep -q '"id":"m_bob"' || fail "restored Gate missing member m_bob"
 r_gate_api /api/places | grep -q '"id":"pl_test"' || fail "restored Gate missing place pl_test"
 r_gate_api /api/places | grep -q '"id":"pl_demo_full"' || fail "restored Gate missing place pl_demo_full"
+
+curl -kfs -b "$r_jar" "$r_ui_base/ui/archive/sources" > "$tmpdir/restored-raw" \
+  || fail "restored raw owner page"
+grep -q 'Читаем · family · по правилу ящика' "$tmpdir/restored-raw" \
+  || fail "raw lost the approved mailbox rule after restore"
 
 # Verify restored demo-up retained its note and attachment in Postgres + volume.
 demo_check_ver "$r_install-mod-probe-a" demo-up 1.1.0 "$(cat "$tmpdir/demo-up-note11.json")" >/dev/null || fail "restored demo-up data missing"

@@ -159,6 +159,7 @@ type UI struct {
 
 // UIPage names a page at an absolute path on the module server.
 type UIPage struct {
+	Form  bool   `json:"form,omitempty"`
 	Path  string `json:"path"`
 	Title string `json:"title"`
 }

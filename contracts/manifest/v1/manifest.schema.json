@@ -135,7 +135,8 @@
             "required": ["path", "title"],
             "properties": {
               "path": {"type": "string", "pattern": "^/([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*$"},
-              "title": {"type": "string", "minLength": 1}
+              "title": {"type": "string", "minLength": 1},
+              "form": {"type": "boolean", "default": false}
             },
             "additionalProperties": false
           }

@@ -340,6 +340,10 @@ delete_instance() {
 # shellcheck source=tools/acceptance/demo.sh
 . "$here/acceptance/demo.sh"
 
+# Leave the approved mailbox rule in the encrypted snapshot.
+# shellcheck source=tools/acceptance/raw.sh
+. "$here/acceptance/raw.sh"
+
 # Step 8: updates, rollback, dead letters and encrypted snapshots.
 # shellcheck source=tools/acceptance/step8.sh
 . "$here/acceptance/step8.sh"

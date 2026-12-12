@@ -24,9 +24,11 @@ import (
 
 // Target describes an upstream HTTP server reachable via /ui/<name>/.
 type Target struct {
-	URL   *url.URL
-	Key   []byte
-	Pages []manifest.UIPage
+	ModuleID    string
+	GateSpheres func(context.Context) ([]gate.Sphere, error)
+	URL         *url.URL
+	Key         []byte
+	Pages       []manifest.UIPage
 }
 
 // Resolver maps a UI target name (e.g. "gate") to its upstream URL and HMAC key.
