@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/poznik/alterme/main/contracts/raw/v1/records.open.request.schema.json",
+  "type": "object",
+  "required": ["link"],
+  "properties": {
+    "link": {"type": "string", "pattern": "^alterme://raw/records/[0-7][0-9A-HJKMNP-TV-Z]{25}/[1-9][0-9]{0,9}$"}
+  },
+  "additionalProperties": false
+}

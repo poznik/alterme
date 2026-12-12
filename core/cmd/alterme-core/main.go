@@ -356,7 +356,10 @@ func serve(args []string, logger *slog.Logger) error {
 					if upstream == nil {
 						return uiproxy.Target{}, false, err
 					}
-					return uiproxy.Target{URL: upstream.URL, Key: upstream.Key, Pages: upstream.Pages}, true, err
+					return uiproxy.Target{
+						URL: upstream.URL, Key: upstream.Key, Pages: upstream.Pages,
+						ModuleID: upstream.ModuleID, GateSpheres: mgr.GateSpheres,
+					}, true, err
 				},
 			}),
 			TLSConfig:         tlsCfg,

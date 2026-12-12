@@ -17,7 +17,8 @@ import (
 	"github.com/poznik/alterme/core/internal/store"
 )
 
-func TestModuleProxyServesOnlySandboxedHTML(t *testing.T) {
+func moduleOwner(t *testing.T) (*auth.Service, string, time.Time) {
+	t.Helper()
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "core.db"))
 	if err != nil {
@@ -40,6 +41,11 @@ func TestModuleProxyServesOnlySandboxedHTML(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	return svc, token, now
+}
+
+func TestModuleProxyServesOnlySandboxedHTML(t *testing.T) {
+	svc, token, now := moduleOwner(t)
 	type forwarded struct {
 		path, query, method, host string
 		header                    http.Header

@@ -4,7 +4,7 @@ import hmac
 
 import pytest
 
-from alterme.proxy import verify_proxy_request
+from alterme.proxy import verify_form_request, verify_proxy_request
 
 KEY = bytes(range(32))
 NOW = 2_000_000_000
@@ -52,3 +52,38 @@ def test_signature_binds_target_and_owner():
 )
 def test_fail_closed(headers):
     assert not verify_proxy_request(KEY, "GET", "/status", headers)
+
+
+def test_form_matches_go_vector():
+    token = "ab" * 32
+    body = f"_csrf={token}&name=A%20B".encode()
+    headers = signed() | {
+        "X-Alterme-Sig": "db5ecff7db5c3669dfa4ef074c28985bf5b5e7a08b3b92c5ba135649d56dff43",
+        "X-Alterme-CSRF": token,
+        "X-Alterme-Spheres": "home,study",
+        "X-Alterme-Form-Sig": "047f1e9b269b6a842102b65cd65acd2cbc2b7c96a34f5df60a732c69f887b8cf",
+    }
+    assert verify_form_request(KEY, "POST", "/sources", headers, body) == (token, ("home", "study"))
+    changed = body.replace(b"%20", b"+")
+    assert verify_form_request(KEY, "POST", "/sources", headers, changed) is None
+    for name in headers:
+        for bad in (
+            headers | {name: "0" * 64},
+            headers | {name.lower(): headers[name]},
+            {k: v for k, v in headers.items() if k != name},
+        ):
+            assert verify_form_request(KEY, "POST", "/sources", bad, body) is None
+
+
+def test_get_form_without_spheres():
+    headers = signed()
+    token = "ab" * 32
+    msg = f"form-v1\n{headers['X-Alterme-Sig']}\n{token}\n\n".encode()
+    headers.update(
+        {
+            "X-Alterme-CSRF": token,
+            "X-Alterme-Spheres": "",
+            "X-Alterme-Form-Sig": hmac.digest(KEY, msg, "sha256").hex(),
+        }
+    )
+    assert verify_form_request(KEY, "GET", "/status", headers, b"") == (token, ())

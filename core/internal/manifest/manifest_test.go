@@ -470,3 +470,22 @@ func TestBackupHelpersAndSemverAndDiffRights(t *testing.T) {
 		t.Fatalf("narrowing diff = %+v", d3)
 	}
 }
+
+func TestFormConsent(t *testing.T) {
+	parse := func(extra string) *Manifest {
+		t.Helper()
+		m, err := ParseYAML(demoYAML("ui: {port: 8080, pages: [{path: /sources, title: Page" + extra + "}]}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	old := parse("")
+	if old.UI.Pages[0].Form || !DiffRights(old, parse(", form: false")).SameHash {
+		t.Fatal("pages should be read-only by default")
+	}
+	diff := DiffRights(old, parse(", form: true"))
+	if !diff.NeedsConsent() || len(diff.Added) != 1 || !strings.Contains(diff.Added[0].Text, "/sources") {
+		t.Fatalf("missing form consent: %+v", diff)
+	}
+}

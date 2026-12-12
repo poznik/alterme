@@ -438,6 +438,11 @@ func Consent(m *Manifest) []Line {
 	}
 	if m.UI != nil {
 		add("ui", "Своя страница в ядре")
+		for _, page := range m.UI.Pages {
+			if page.Form {
+				add("ui", "Принимает формы владельца (POST) на странице %s", page.Path)
+			}
+		}
 	}
 	return out
 }
