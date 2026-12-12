@@ -275,9 +275,13 @@ func (h *handler) writeInstanceError(w http.ResponseWriter, r *http.Request, err
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, instances.ErrRightsChanged):
 		writeError(w, http.StatusConflict, "rights_changed", err.Error())
+	case errors.Is(err, instances.ErrJetStreamQuota):
+		writeError(w, http.StatusConflict, "jetstream_quota", err.Error())
+	case errors.Is(err, instances.ErrQuotaUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
 	case errors.Is(err, instances.ErrBusy):
 		writeError(w, http.StatusConflict, "busy", err.Error())
-	case errors.Is(err, instances.ErrNameTaken), errors.Is(err, instances.ErrSingleInstance), errors.Is(err, instances.ErrInstalling):
+	case errors.Is(err, instances.ErrNameTaken), errors.Is(err, instances.ErrSingleInstance), errors.Is(err, instances.ErrInstalling), errors.Is(err, instances.ErrStreamConflict):
 		writeError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, instances.ErrGateUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "unavailable", err.Error())

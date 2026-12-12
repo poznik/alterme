@@ -4,21 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/poznik/alterme/core/internal/manifest"
+	"github.com/poznik/alterme/core/internal/natsconf"
 )
 
 const (
 	streamMaxAge      = 7 * 24 * time.Hour
-	streamMaxBytes    = 1 << 30
 	deadLetterMaxAge  = 30 * 24 * time.Hour
-	deadLetterBytes   = 256 << 20
 	dedupWindow       = 2 * time.Minute
 	bucketTTL         = 24 * time.Hour
-	bucketMaxBytes    = 1 << 30
 	consumerAckWait   = 30 * time.Second
 	consumerMaxDeliv  = 5
 	consumerMaxAckPen = 64
@@ -57,7 +56,7 @@ func ensureInstanceBus(ctx context.Context, nc *nats.Conn, instance string, m *m
 		Storage:    nats.FileStorage,
 		Discard:    nats.DiscardOld,
 		MaxAge:     deadLetterMaxAge,
-		MaxBytes:   deadLetterBytes,
+		MaxBytes:   natsconf.DeadLetterBytes,
 		Duplicates: dedupWindow,
 	}); err != nil {
 		return err
@@ -69,24 +68,26 @@ func ensureInstanceBus(ctx context.Context, nc *nats.Conn, instance string, m *m
 			Storage:    nats.FileStorage,
 			Discard:    nats.DiscardOld,
 			MaxAge:     streamMaxAge,
-			MaxBytes:   streamMaxBytes,
+			MaxBytes:   natsconf.EventBytes(t),
 			Duplicates: dedupWindow,
 		}); err != nil {
 			return err
 		}
 	}
-	bucket := manifest.Bucket(instance)
-	if _, err := js.ObjectStore(bucket); errors.Is(err, nats.ErrBucketNotFound) || errors.Is(err, nats.ErrStreamNotFound) {
-		if _, err := js.CreateObjectStore(&nats.ObjectStoreConfig{
-			Bucket:   bucket,
-			Storage:  nats.FileStorage,
-			TTL:      bucketTTL,
-			MaxBytes: bucketMaxBytes,
-		}); err != nil {
+	if m.Storage.Inbox {
+		bucket := manifest.Bucket(instance)
+		_, err := js.ObjectStore(bucket)
+		if errors.Is(err, nats.ErrBucketNotFound) || errors.Is(err, nats.ErrStreamNotFound) {
+			_, err = js.CreateObjectStore(&nats.ObjectStoreConfig{
+				Bucket:   bucket,
+				Storage:  nats.FileStorage,
+				TTL:      bucketTTL,
+				MaxBytes: natsconf.InboxBytes,
+			})
+		}
+		if err != nil {
 			return fmt.Errorf("бакет %s: %w", bucket, err)
 		}
-	} else if err != nil {
-		return fmt.Errorf("бакет %s: %w", bucket, err)
 	}
 
 	for _, t := range m.Uses.Events {
@@ -112,7 +113,10 @@ func ensureInstanceBus(ctx context.Context, nc *nats.Conn, instance string, m *m
 }
 
 func ensureStream(js nats.JetStreamContext, cfg *nats.StreamConfig) error {
-	if _, err := js.StreamInfo(cfg.Name); err == nil {
+	if info, err := js.StreamInfo(cfg.Name); err == nil {
+		if !slices.Equal(info.Config.Subjects, cfg.Subjects) {
+			return fmt.Errorf("%w: %s", ErrStreamConflict, cfg.Name)
+		}
 		return nil
 	} else if !errors.Is(err, nats.ErrStreamNotFound) {
 		return fmt.Errorf("поток %s: %w", cfg.Name, err)

@@ -29,6 +29,7 @@ data:
 storage:
   volume: true
   database: true
+  inbox: true
 config:
   type: object
   required: [peer, host_addr, host_port]

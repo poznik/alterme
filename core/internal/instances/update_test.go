@@ -111,6 +111,7 @@ func TestUpdateAndRollbackFlow(t *testing.T) {
 		Catalog:      cat,
 		Logger:       slog.New(slog.DiscardHandler),
 	})
+	mgr.busUsage = emptyBusUsage
 	mgr.ensureBus = func(context.Context, string, *manifest.Manifest) error { return nil }
 	mgr.cleanupBus = func(context.Context, string, *manifest.Manifest) error { return nil }
 
@@ -165,6 +166,14 @@ func TestUpdateAndRollbackFlow(t *testing.T) {
 		t.Fatalf("before update: %+v, %v", before, err)
 	}
 	h20 := manifest.RightsHash(manifest.Consent(m20))
+	// The installed version fits, but the new event would exceed the limit.
+	mgr.busUsage = func(context.Context) (busUsage, error) {
+		return busUsage{limit: (256 + 256 + 64) << 20}, nil
+	}
+	if _, err := mgr.Update(ctx, "notes", UpdateRequest{Version: "2.0.0", RightsSHA256: h20}); !errors.Is(err, ErrJetStreamQuota) {
+		t.Fatalf("over-budget update: %v", err)
+	}
+	mgr.busUsage = emptyBusUsage
 	if _, err := mgr.Update(ctx, "notes", UpdateRequest{Version: "2.0.0", RightsSHA256: h20}); err != nil {
 		t.Fatalf("update 2.0: %v", err)
 	}
@@ -181,6 +190,13 @@ func TestUpdateAndRollbackFlow(t *testing.T) {
 	}
 
 	// Roll back to 1.1.0.
+	mgr.busUsage = func(context.Context) (busUsage, error) {
+		return busUsage{limit: 1}, nil
+	}
+	if _, err := mgr.Rollback(ctx, "notes", ""); !errors.Is(err, ErrJetStreamQuota) {
+		t.Fatalf("over-budget rollback: %v", err)
+	}
+	mgr.busUsage = emptyBusUsage
 	sum, err = mgr.Rollback(ctx, "notes", "")
 	if err != nil || sum.Phase != store.OpRollingBack {
 		t.Fatalf("rollback = %+v, %v", sum, err)

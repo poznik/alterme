@@ -10,3 +10,5 @@ instances: one
 data:
   access: none
   owner: true
+storage:
+  inbox: true

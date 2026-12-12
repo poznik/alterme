@@ -190,7 +190,12 @@ func (m *Manager) Update(ctx context.Context, name string, req UpdateRequest) (S
 		return Summary{}, err
 	}
 
+	release, err := m.reserveBus(ctx, name, newMan)
+	if err != nil {
+		return Summary{}, err
+	}
 	if err := m.store.SetInstanceOp(ctx, name, store.OpUpdating); err != nil {
+		release()
 		return Summary{}, err
 	}
 	r.Op = store.OpUpdating
@@ -207,6 +212,7 @@ func (m *Manager) Update(ctx context.Context, name string, req UpdateRequest) (S
 	go func() {
 		defer m.wg.Done()
 		defer m.opLock.Unlock()
+		defer release()
 		uctx, cancel := context.WithTimeout(bg, installTimeout)
 		defer cancel()
 		m.updateAsync(uctx, r, curMan, newMan, cfgBytes, newHash, consentedAt, existingSecrets, mergedSecrets)
@@ -603,7 +609,16 @@ func (m *Manager) Rollback(ctx context.Context, name, backupID string) (Summary,
 		}
 	}
 
+	oldMan, err := manifest.Parse(b.Manifest)
+	if err != nil {
+		return Summary{}, fmt.Errorf("манифест точки отката: %w", err)
+	}
+	release, err := m.reserveBus(ctx, name, oldMan)
+	if err != nil {
+		return Summary{}, err
+	}
 	if err := m.store.SetInstanceOp(ctx, name, store.OpRollingBack); err != nil {
+		release()
 		return Summary{}, err
 	}
 	r.Op = store.OpRollingBack
@@ -616,16 +631,17 @@ func (m *Manager) Rollback(ctx context.Context, name, backupID string) (Summary,
 	go func() {
 		defer m.wg.Done()
 		defer m.opLock.Unlock()
+		defer release()
 		rctx, cancel := context.WithTimeout(bg, installTimeout)
 		defer cancel()
-		m.rollbackAsync(rctx, r, b)
+		m.rollbackAsync(rctx, r, b, oldMan)
 	}()
 
 	sum, _ := m.summaryOf(r)
 	return sum, nil
 }
 
-func (m *Manager) rollbackAsync(ctx context.Context, r store.Instance, b store.InstanceBackup) {
+func (m *Manager) rollbackAsync(ctx context.Context, r store.Instance, b store.InstanceBackup, oldMan *manifest.Manifest) {
 	name := r.Name
 	lock := m.lockFor(name)
 	lock.Lock()
@@ -642,11 +658,6 @@ func (m *Manager) rollbackAsync(ctx context.Context, r store.Instance, b store.I
 		m.sup.Record(context.WithoutCancel(ctx), compName, system.KindUpdateFailed, "откат ("+step+"): "+err.Error(), nil)
 	}
 
-	oldMan, err := manifest.Parse(b.Manifest)
-	if err != nil {
-		fail("манифест точки отката", err)
-		return
-	}
 	curMan, _ := manifest.Parse(r.Manifest)
 
 	if err := m.sup.EnsureImage(ctx, oldMan.Image); err != nil {

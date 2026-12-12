@@ -222,6 +222,10 @@ type Manager struct {
 	opMu  sync.Mutex
 	locks map[string]*sync.Mutex
 
+	quotaMu    sync.Mutex
+	pendingBus map[string]*manifest.Manifest
+	busUsage   func(context.Context) (busUsage, error)
+
 	pulseMu      sync.Mutex
 	pulses       map[string]*pulseState
 	started      map[string]time.Time
@@ -267,7 +271,9 @@ func NewManager(cfg Config) *Manager {
 		users:        map[string]string{},
 		busSync:      map[string]bool{},
 		restoring:    map[string]bool{},
+		pendingBus:   map[string]*manifest.Manifest{},
 	}
+	m.busUsage = m.readBusUsage
 	if cfg.Bus != nil {
 		cfg.Bus.SetPermissions(m.Permissions)
 	}
@@ -460,16 +466,9 @@ func (m *Manager) syncReady(ctx context.Context) {
 		if r.Phase != store.PhaseReady {
 			continue
 		}
-		man, err := manifest.Parse(r.Manifest)
-		if err != nil {
+		if !m.syncComponent(ctx, r.Name, users) {
 			continue
 		}
-		// A restored NATS volume starts empty. The SDK binds to existing
-		// consumers on startup and exits if any are still missing.
-		if !m.ensureBusSynced(ctx, r.Name, man, users) {
-			continue
-		}
-		m.ensureComponentRegistered(ctx, r, man)
 		if r.PendingRestored {
 			m.pulseMu.Lock()
 			ps := m.pulses[r.Name]
@@ -480,6 +479,29 @@ func (m *Manager) syncReady(ctx context.Context) {
 			}
 		}
 	}
+}
+
+func (m *Manager) syncComponent(ctx context.Context, name string, users []store.NATSUser) bool {
+	if _, registered := m.sup.Status(componentName(name)); registered && m.busReady(name) {
+		return true
+	}
+	// Removal or an update may have won the race since the list was read.
+	// Do not recreate a removed inbox or provision an outdated manifest.
+	lock := m.lockFor(name)
+	if !lock.TryLock() {
+		return false
+	}
+	defer lock.Unlock()
+	row, err := m.store.Instance(ctx, name)
+	if err != nil || row.Phase != store.PhaseReady || row.Op != "" {
+		return false
+	}
+	man, err := manifest.Parse(row.Manifest)
+	if err != nil || !m.ensureBusSynced(ctx, name, man, users) {
+		return false
+	}
+	m.ensureComponentRegistered(ctx, row, man)
+	return true
 }
 
 func (m *Manager) busReady(name string) bool {
@@ -856,7 +878,12 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (Summary, err
 	if mod.UI != nil {
 		in.ProxyKey = newProxyKey()
 	}
+	release, err := m.reserveBus(ctx, req.Name, mod)
+	if err != nil {
+		return Summary{}, err
+	}
 	if err := m.store.AddInstance(ctx, in, secBytes); err != nil {
+		release()
 		if errors.Is(err, store.ErrExists) {
 			return Summary{}, ErrNameTaken
 		}
@@ -870,6 +897,7 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (Summary, err
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
+		defer release()
 		ictx, cancel := context.WithTimeout(bg, installTimeout)
 		defer cancel()
 		m.installAsync(ictx, in, mod, secBytes, serviceSpheres)

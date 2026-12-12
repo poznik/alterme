@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -174,6 +175,7 @@ provides:
 uses:
   events: [demo.said.v1]
 data: {access: none}
+storage: {inbox: true}
 `))
 	manC, _ := manifest.ParseYAML([]byte(`manifest: 1
 id: mod-c
@@ -352,6 +354,56 @@ data: {access: none}
 	if trB.count() != 0 {
 		t.Fatalf("unexpected violations on b: %v", trB.errs)
 	}
+	t.Run("quota", func(t *testing.T) { testDockerBusQuota(t, coreNC) })
+}
+
+type connectedBus struct {
+	fakeBus
+	nc *nats.Conn
+}
+
+func (b *connectedBus) Core() (*nats.Conn, error) { return b.nc, nil }
+
+func testDockerBusQuota(t *testing.T, nc *nats.Conn) {
+	ctx := t.Context()
+	m, _, _, st, mod := setupManager(t, "many", "storage: {inbox: true}\n")
+	m.bus = &connectedBus{nc: nc}
+	m.busUsage = m.readBusUsage
+	usage, err := m.readBusUsage(ctx)
+	// Only B receives files. A and B share one event stream. C has neither.
+	if err != nil || len(usage.existing) != 3 || len(usage.existing["OBJ_in-b"]) == 0 || usage.reserved != (256+256+64)<<20 {
+		t.Fatalf("live usage = %+v, %v", usage, err)
+	}
+	js, err := nc.JetStream(nats.Context(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep an older version's reservation. Leave room for the gate and one
+	// byte less than the requested inbox, without writing any messages.
+	left := int64(natsconf.FileStoreBytes) - usage.reserved - natsconf.AuditBytes - natsconf.InboxBytes + 1
+	if _, err := js.AddStream(&nats.StreamConfig{
+		Name: "PREVIOUS_VERSION", Subjects: []string{"old.event"}, Storage: nats.FileStorage, MaxBytes: left,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req := InstallRequest{Module: mod.ID, Version: mod.Version, Name: "demo", RightsSHA256: manifest.RightsHash(manifest.Consent(mod))}
+	if _, err := m.Install(ctx, req); !errors.Is(err, ErrJetStreamQuota) || !strings.Contains(err.Error(), "не хватает 1 МиБ") {
+		t.Fatalf("expected synchronous rejection, got %v", err)
+	}
+	if rows, err := st.Instances(ctx); err != nil || len(rows) != 0 {
+		t.Fatalf("unexpected instances: %v, %v", rows, err)
+	}
+	if info, err := js.AccountInfo(); err != nil || info.Streams != 4 {
+		t.Fatalf("unexpected streams: %+v, %v", info, err)
+	}
+	if err := cleanupInstanceBus(ctx, nc, "b", nil); err != nil {
+		t.Fatal(err)
+	}
+	release, err := m.reserveBus(ctx, req.Name, mod)
+	if err != nil {
+		t.Fatalf("after deleting B's bucket: %v", err)
+	}
+	release()
 }
 
 type dockerPG struct {

@@ -178,18 +178,20 @@ func Rights(self Instance, all []Instance) Permissions {
 		pub["$JS.API.CONSUMER.INFO."+st+"."+c] = true
 		pub["$JS.ACK."+st+"."+c+".>"] = true
 	}
-	own := "OBJ_" + Bucket(s)
-	for _, x := range []string{
-		"$JS.API.STREAM.INFO." + own,
-		"$JS.API.STREAM.MSG.GET." + own,
-		"$JS.API.DIRECT.GET." + own,
-		"$JS.API.DIRECT.GET." + own + ".>",
-		"$JS.API.CONSUMER.CREATE." + own,
-		"$JS.API.CONSUMER.CREATE." + own + ".>",
-		"$JS.API.CONSUMER.DELETE." + own + ".>",
-		"$JS.FC." + own + ".>",
-	} {
-		pub[x] = true
+	if m.Storage.Inbox {
+		own := "OBJ_" + Bucket(s)
+		for _, x := range []string{
+			"$JS.API.STREAM.INFO." + own,
+			"$JS.API.STREAM.MSG.GET." + own,
+			"$JS.API.DIRECT.GET." + own,
+			"$JS.API.DIRECT.GET." + own + ".>",
+			"$JS.API.CONSUMER.CREATE." + own,
+			"$JS.API.CONSUMER.CREATE." + own + ".>",
+			"$JS.API.CONSUMER.DELETE." + own + ".>",
+			"$JS.FC." + own + ".>",
+		} {
+			pub[x] = true
+		}
 	}
 	for _, r := range Links(self, all) {
 		pub["$O."+Bucket(r)+".>"] = true
@@ -245,12 +247,12 @@ func GatePermissions(all []Instance) Permissions {
 	return Permissions{Publish: sortedKeys(pub), Subscribe: sortedKeys(sub), AllowResponses: true}
 }
 
-// Links are the instances self may put files to: a caller and the provider of
+// Links are the inbox owners self may put files to: a caller and the provider of
 // an interface to each other, a publisher to those subscribed to its event.
 func Links(self Instance, all []Instance) []string {
 	out := map[string]bool{}
 	for _, o := range all {
-		if o.Name == self.Name {
+		if o.Name == self.Name || !o.Manifest.Storage.Inbox {
 			continue
 		}
 		for _, r := range self.Manifest.Uses.RPC {
@@ -347,6 +349,9 @@ func Consent(m *Manifest) []Line {
 	}
 	if m.Storage.Volume {
 		add("storage", "Свой том для файлов")
+	}
+	if m.Storage.Inbox {
+		add("storage", "Получает файлы от связанных модулей")
 	}
 	if len(m.Secrets) > 0 {
 		titles := make([]string, len(m.Secrets))
