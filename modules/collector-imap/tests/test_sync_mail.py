@@ -1,3 +1,5 @@
+from contextlib import closing
+from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -235,3 +237,83 @@ async def test_missing_retries_with_new_attempt_but_conflict_stops(box):
     for _ in range(2):
         assert "конфликт" in (await sync.poll(mailbox))[0]
     assert len(raw.receipts) == raw.files.put.await_count == 2
+
+
+@pytest.mark.parametrize("original_available", [True, False])
+async def test_delivery_after_25_hours(box, monkeypatch, original_available):
+    sync, mailbox, raw, reopen = box
+    now = 0
+    monkeypatch.setattr("sync_mail.monotonic", lambda: now)
+    monkeypatch.setattr("alterme.ingest.monotonic", lambda: now)
+    expires = {}
+    publish = raw.publish
+
+    async def upload(bucket, data, *, content_type):
+        key = ulid.new()
+        expires[key] = now + 24 * 3600
+        return FileRef(bucket, key, len(data), sha256(data).hexdigest(), content_type)
+
+    async def deliver(topic, body, **kwargs):
+        nonlocal now
+        if not raw.events:
+            now += 25 * 3600
+        (attachment,) = body["attachments"]
+        ref = FileRef.from_json(attachment)
+        raw.result = "stored" if now < expires[ref.key] else "missing"
+        return await publish(topic, body, **kwargs)
+
+    raw.files.put.side_effect = upload
+    raw.publish = deliver
+    assert await sync.poll(mailbox) == ["Work/Reports · UID 53 — нет подтверждения (missing)"]
+    assert list(raw.receipts.values()) == ["missing"]
+    sync.close()
+    with closing(reopen()) as resumed:
+        if not original_available:
+            mailbox.select.return_value = (27, [])
+            for _ in range(2):
+                assert await resumed.poll(mailbox) == [
+                    "Work/Reports · UID 53 — возможна потеря письма, оригинал недоступен"
+                ]
+            assert list(raw.receipts.values()) == ["missing"]
+            assert raw.files.put.await_count == len(raw.events) == 1
+            return
+
+        assert not await resumed.poll(mailbox)
+        assert not await resumed.poll(mailbox)
+    assert list(raw.receipts.values()) == ["missing", "stored"]
+    assert mailbox.fetch.call_count == raw.files.put.await_count == 2
+    first, retry = raw.events
+    assert first["attachments"] != retry["attachments"]
+    assert first | {"attachments": retry["attachments"]} == retry
+    assert FileRef.from_json(retry["attachments"][0]).sha256 == sha256(b"file").hexdigest()
+
+
+async def test_interrupted_reconciliation_after_48_hours(box, monkeypatch):
+    sync, mailbox, raw, reopen = box
+    now = 0
+    monkeypatch.setattr("sync_mail.monotonic", lambda: now)
+    monkeypatch.setattr("alterme.ingest.monotonic", lambda: now)
+    arrivals = {53: 0, 54: 24 * 3600, 55: 48 * 3600}
+    mailbox.select.side_effect = lambda folder: (27, [u for u, at in arrivals.items() if at <= now])
+    assert not await sync.poll(mailbox)
+    sync.close()
+
+    now += 48 * 3600
+    mailbox.fetch.side_effect = [mailbox.fetch.return_value, ConnectionError]
+    with closing(reopen()) as restored:
+        restored.request_restore("snapshot")
+        with pytest.raises(ConnectionError):
+            await restored.poll(mailbox)
+    assert len(raw.events) == 2
+
+    mailbox.fetch.side_effect = None
+    with closing(reopen()) as resumed:
+        resumed.request_restore("snapshot")
+        assert not await resumed.poll(mailbox)
+        assert not await resumed.poll(mailbox)
+    assert [event["external_id"] for event in raw.events] == [
+        f"imap:mail-a:Work%2FReports:27:{uid}" for uid in arrivals
+    ]
+    assert list(raw.receipts.values()) == ["stored"] * 3
+    assert all(len(event["attachments"]) == 1 for event in raw.events)
+    assert raw.files.put.await_count == 3

@@ -49,17 +49,19 @@ provides:
 `)
 	status := func(string) (system.Status, bool) { return system.Status{State: system.StateRunning}, true }
 	rows := []store.Instance{bot, raw}
-	tools, ok := snapshotTools(bot.Name, rows, status)
-	if !ok || len(tools) != 2 || tools[0].Name != "records.search" || tools[1].Name != "records.thread" ||
+	tools, result := snapshotTools(bot.Name, rows, status)
+	if result != "ok" || len(tools) != 2 || tools[0].Name != "records.search" || tools[1].Name != "records.thread" ||
 		tools[0].Instance != raw.Name || tools[0].Description != "Поиск" || string(tools[0].Input) != `{"type":"object"}` {
 		t.Fatalf("unexpected tools %+v", tools)
 	}
-	if _, ok := snapshotTools(raw.Name, rows, status); ok {
+	if _, result := snapshotTools(raw.Name, rows, status); result != "denied" {
 		t.Fatal("provider received registry")
 	}
-	unknown := func(string) (system.Status, bool) { return system.Status{}, false }
-	if tools, ok := snapshotTools(bot.Name, rows, unknown); !ok || tools == nil || len(tools) != 0 {
-		t.Fatal("unknown state must yield an empty array")
+	for _, known := range []bool{false, true} {
+		starting := func(string) (system.Status, bool) { return system.Status{State: system.StateStarting}, known }
+		if tools, result := snapshotTools(bot.Name, rows, starting); result != "unavailable" || tools != nil {
+			t.Fatal("first heartbeat pending must not clear the registry")
+		}
 	}
 	for _, change := range []func(*store.Instance){
 		func(r *store.Instance) { r.Desired = store.DesiredStopped },
@@ -70,11 +72,11 @@ provides:
 	} {
 		rows := []store.Instance{bot, raw}
 		change(&rows[1])
-		if tools, ok := snapshotTools(bot.Name, rows, status); !ok || len(tools) != 0 {
+		if tools, result := snapshotTools(bot.Name, rows, status); result != "ok" || tools == nil || len(tools) != 0 {
 			t.Fatalf("inactive provider leaked %+v", tools)
 		}
 		change(&rows[0])
-		if _, ok := snapshotTools(bot.Name, rows, status); ok {
+		if _, result := snapshotTools(bot.Name, rows, status); result != "denied" {
 			t.Fatal("inactive caller received registry")
 		}
 	}

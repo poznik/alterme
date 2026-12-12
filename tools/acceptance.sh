@@ -3,11 +3,13 @@
 # consent, sandboxed probe & probe-net, isolation (bus, files, DB, volume,
 # read-only rootfs, internet toggle), demo notebook, hot config reload,
 # stop/start, removal.
-# Usage: tools/acceptance.sh <core-image-tag> [--no-build]
+# Usage: tools/acceptance.sh <core-image-tag> [--no-build] [--stage1]
 set -eu
 
 tag=${1:?image tag}
 build=${2:-}
+scenario=${3:---with-probes}
+case "$scenario" in --with-probes|--stage1) ;; *) exit 2 ;; esac
 run_id=$(python3 -c 'import secrets; print(secrets.token_hex(6))')
 i=alterme-accept-$run_id
 r_install=alterme-restore-$run_id
@@ -40,6 +42,13 @@ remove_module_images() {
 }
 
 cleanup() {
+  if [ -n "${meter_pid:-}" ]; then
+    touch "$tmpdir/stop"
+    wait "$meter_pid" || true
+  fi
+  if [ -n "${test_mail:-}" ]; then
+    docker rm -f "$test_mail" >/dev/null 2>&1 || true
+  fi
   if [ -n "$tcp_pid" ]; then
     kill "$tcp_pid" >/dev/null 2>&1 || true
   fi
@@ -89,6 +98,9 @@ wait_for 30 curl -sf "http://127.0.0.1:$reg_port/v2/" || fail "local registry di
 
 gw=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
 [ -n "$gw" ] || fail "cannot determine Docker bridge gateway"
+if [ "$scenario" = --stage1 ]; then
+  . "$here/acceptance/stage1/fixtures.sh"
+else
 python3 -c '
 import socket, sys, time
 s = socket.socket()
@@ -104,9 +116,10 @@ while True:
 tcp_pid=$!
 wait_for 10 test -s "$tcp_port_file" || fail "TCP listener failed"
 tcp_port=$(cat "$tcp_port_file")
+fi
 
 # 2. Build & push the demo and probe images, then write the local catalog.
-sh "$here/acceptance/build-catalog.sh" "$reg_host" "$tmpdir/index.json" --with-probes
+sh "$here/acceptance/build-catalog.sh" "$reg_host" "$tmpdir/index.json" "$scenario"
 python3 - "$reg_host" "$tmpdir/index.json" > "$tmpdir/images" <<'PY'
 import json, re, sys
 with open(sys.argv[2]) as index:
@@ -132,6 +145,11 @@ status=$(curl -ks -c "$jar" -o /dev/null -w '%{http_code}' -X POST "$base/api/se
   -H 'Content-Type: application/json' \
   -d "{\"code\":\"$code\",\"login\":\"alice\",\"password\":\"correct horse battery staple\",\"snapshot_password\":\"another long passphrase here\"}")
 [ "$status" = 201 ] || fail "setup: HTTP $status"
+
+if [ "$scenario" = --stage1 ]; then
+  . "$here/acceptance/stage1/check.sh"
+  exit 0
+fi
 
 api() { curl -ksf -b "$jar" "$base$1"; }
 api_post() { curl -ks -b "$jar" -H 'Content-Type: application/json' -X "$1" -d "$2" "$base$3"; }

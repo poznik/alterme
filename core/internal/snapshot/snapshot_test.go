@@ -68,12 +68,16 @@ func TestAgeKeyBech32Compatibility(t *testing.T) {
 
 type fakeSup struct {
 	backupsDir string
+	packErr    error
 }
 
 func (f *fakeSup) Suspend(context.Context, string) error { return nil }
 func (f *fakeSup) Resume(context.Context, string) error  { return nil }
 func (f *fakeSup) PackVolume(_ context.Context, _, workSubpath, outFilename string) error {
-	return os.WriteFile(filepath.Join(f.backupsDir, workSubpath, outFilename), []byte("tar-data"), 0o644)
+	if err := os.WriteFile(filepath.Join(f.backupsDir, workSubpath, outFilename), []byte("tar-data"), 0o644); err != nil {
+		return err
+	}
+	return f.packErr
 }
 func (f *fakeSup) DumpDatabase(_ context.Context, _, _, workSubpath, outFilename string) error {
 	return os.WriteFile(filepath.Join(f.backupsDir, workSubpath, outFilename), []byte("pg-dump"), 0o644)

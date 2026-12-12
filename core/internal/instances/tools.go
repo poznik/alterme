@@ -33,8 +33,8 @@ func (m *Manager) handleToolsList(msg *nats.Msg) {
 		m.replyBus(ctx, msg, "internal", map[string]string{"code": "internal", "message": "Реестр инструментов недоступен"})
 		return
 	}
-	tools, allowed := snapshotTools(caller, rows, m.sup.Status)
-	if !allowed {
+	tools, status := snapshotTools(caller, rows, m.sup.Status)
+	if status == "denied" {
 		m.replyBus(ctx, msg, "denied", map[string]string{"code": "denied", "message": "Доступ к реестру не разрешён"})
 		return
 	}
@@ -43,12 +43,17 @@ func (m *Manager) handleToolsList(msg *nats.Msg) {
 		m.replyBus(ctx, msg, "bad_request", map[string]string{"code": "bad_request", "message": "Ожидается пустой объект"})
 		return
 	}
+	if status == "unavailable" {
+		m.replyBus(ctx, msg, status, map[string]string{"code": status, "message": "Ядро проверяет состояние сырья"})
+		return
+	}
 	m.replyBus(ctx, msg, "ok", map[string]any{"tools": tools})
 }
 
-func snapshotTools(caller string, rows []store.Instance, status func(string) (system.Status, bool)) ([]listedTool, bool) {
+func snapshotTools(caller string, rows []store.Instance, status func(string) (system.Status, bool)) ([]listedTool, string) {
 	out := []listedTool{}
 	allowed := false
+	pending := false
 	for _, row := range rows {
 		if row.Name != caller && row.Module != "raw" {
 			continue
@@ -63,15 +68,29 @@ func snapshotTools(caller string, rows []store.Instance, status func(string) (sy
 		if row.Name == caller {
 			allowed = mod.CanListTools()
 		}
-		if st, ok := status(componentName(row.Name)); !ok || st.State != system.StateRunning {
+		tools := mod.ReadTools()
+		if len(tools) == 0 {
 			continue
 		}
-		for _, t := range mod.ReadTools() {
+		// On core restart a live module remains "starting" until its next heartbeat.
+		// Do not overwrite the assistant's last registry with a provisional empty list.
+		st, ok := status(componentName(row.Name))
+		if !ok || st.State == system.StateStarting {
+			pending = true
+			continue
+		}
+		if st.State != system.StateRunning {
+			continue
+		}
+		for _, t := range tools {
 			out = append(out, listedTool{row.Name, t.Name, t.Kind, t.Description, t.Input})
 		}
 	}
 	if !allowed {
-		return nil, false
+		return nil, "denied"
 	}
-	return out, true
+	if pending {
+		return nil, "unavailable"
+	}
+	return out, "ok"
 }

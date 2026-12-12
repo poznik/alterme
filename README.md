@@ -44,6 +44,11 @@
 | `modules/channel-telegram/` | [канал Telegram](docs/contracts/chat.md), имитация Bot API | после `tools/test-nats.sh up` выполнить `sh tools/test-module.sh channel-telegram` |
 | `modules/assistant/` | помощник, личный и семейный чаты с тестовой моделью и Postgres | после `tools/test-nats.sh up` выполнить `sh tools/test-module.sh assistant` |
 
+Для [приёмки шести модулей](docs/acceptance-stage1.md) на Linux с локальным
+Docker и cgroup v2 выполните
+`STAGE1_REPORT=/tmp/alterme-stage1-results tools/acceptance.sh alterme-core:test --no-build --stage1`.
+Укажите тег заранее собранного образа ядра. Результаты сохраняйте вне репозитория.
+
 Образ ядра: `docker build core`. CI на PR собирает его под amd64 и гоняет дым, в
 `main` — ещё и под arm64 и публикует, только если дым прошёл. Проверка образа —
 `tools/smoke-core.sh <тег> [--no-build]`: собирает (или берёт готовый), запускает и
