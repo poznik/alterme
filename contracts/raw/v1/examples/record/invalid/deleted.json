@@ -1,0 +1,11 @@
+{
+  "source_key": "folder:INBOX",
+  "revision": 2,
+  "external_id": "42",
+  "external_version": "deleted",
+  "kind": "message",
+  "at": "2026-12-10T06:00:00Z",
+  "deleted": true,
+  "body": {"text": "", "subject": "Hello"},
+  "attachments": []
+}

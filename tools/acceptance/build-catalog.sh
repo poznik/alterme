@@ -15,11 +15,12 @@ root=$(cd "$here/../.." && pwd)
 ctx=$(mktemp -d)
 trap 'rm -rf "$ctx"' EXIT
 
-mkdir -p "$ctx/sdk/python" "$ctx/modules/demo" "$ctx/modules/raw"
+mkdir -p "$ctx/sdk/python" "$ctx/modules/demo" "$ctx/modules/raw" "$ctx/modules/collector-imap"
 cp -R "$root/contracts" "$ctx/contracts"
 cp -R "$root/sdk/python/src" "$root/sdk/python/pyproject.toml" "$root/sdk/python/README.md" "$ctx/sdk/python/"
 cp -R "$root/modules/demo/." "$ctx/modules/demo/"
 cp -R "$root/modules/raw/." "$ctx/modules/raw/"
+cp -R "$root/modules/collector-imap/." "$ctx/modules/collector-imap/"
 printf '%s\n' '**/__pycache__' '**/.venv' '**/*.py[cod]' > "$ctx/.dockerignore"
 
 build_entry() {
@@ -41,7 +42,8 @@ demo_10=$(build_entry modules/demo alterme-demo 1.0.0 alterme.yaml)
 demo_11=$(build_entry modules/demo alterme-demo 1.1.0 alterme-1.1.0.yaml)
 demo_20=$(build_entry modules/demo alterme-demo 2.0.0 alterme-2.0.0.yaml)
 raw=$(build_entry modules/raw alterme-raw 1.0.0 alterme.yaml)
-set -- --entry "$demo_10" --entry "$demo_11" --entry "$demo_20" --entry "$raw"
+imap=$(build_entry modules/collector-imap alterme-collector-imap 1.0.0 alterme.yaml)
+set -- --entry "$demo_10" --entry "$demo_11" --entry "$demo_20" --entry "$raw" --entry "$imap"
 if [ "$with_probes" = --with-probes ]; then
   mkdir -p "$ctx/tools/acceptance/probe"
   cp -R "$here/probe/." "$ctx/tools/acceptance/probe/"

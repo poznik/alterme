@@ -59,6 +59,7 @@ class Message:
     at: str
     body: dict[str, Any]
     attachments: tuple[FileRef, ...] = ()
+    deleted: bool = False
 
 
 async def publish_message(
@@ -85,6 +86,8 @@ async def publish_message(
         "body": message.body,
         "attachments": [ref.to_json() for ref in message.attachments],
     }
+    if message.deleted:
+        record["deleted"] = message.deleted
     if not schemas.valid_record(record):
         raise ValueError("invalid raw.record.v1")
     sphere = rule.require_read(app)
@@ -128,6 +131,8 @@ def content_hash(event: Event) -> str:
         [item["ref"][field] for field in ("size", "sha256", "content_type")]
         for item in body["attachments"]
     ]
-    content = [body["kind"], body["at"], body["body"], files]
+    # A restored collector may observe the same deletion at a different time.
+    # Normal messages always have a timestamp, so empty messages remain distinct.
+    content = [body["kind"], None if body.get("deleted") else body["at"], body["body"], files]
     data = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(data.encode("utf-8")).hexdigest()

@@ -17,8 +17,8 @@
 модулей в Docker.
 
 Идёт [этап 1](docs/plan-stage1.md). В тестовом каталоге уже есть
-[«Сырьё»](docs/contracts/raw.md) для приёма писем, настройки источников и поиска.
-Сборщик IMAP запланирован следующим. Первые шесть модулей позволят задать
+[«Сырьё»](docs/contracts/raw.md) для приёма писем, настройки источников и поиска
+и [сборщик IMAP](docs/contracts/imap.md). Первые шесть модулей позволят задать
 боту вопрос по почте и получить ответ со ссылкой на письмо. В семейной группе
 помощник учитывает права всех участников. Календарь, задачи и утренняя сводка
 войдут в следующее расширение.
@@ -37,6 +37,7 @@
 | `contracts/` | JSON Schema контрактов с примерами | в тестах SDK |
 | `modules/demo/` | пробный блокнот, три версии | после `tools/test-nats.sh up` выполнить `sh tools/test-demo.sh` |
 | `modules/raw/` | [сырьё](docs/contracts/raw.md), правила источников, поиск и вложения | после `tools/test-nats.sh up` выполнить `sh tools/test-module.sh raw` |
+| `modules/collector-imap/` | [почта](docs/contracts/imap.md), два тестовых ящика GreenMail | после `tools/test-nats.sh up` выполнить `sh tools/test-module.sh collector-imap` |
 
 Образ ядра: `docker build core`. CI на PR собирает его под amd64 и гоняет дым, в
 `main` — ещё и под arm64 и публикует, только если дым прошёл. Проверка образа —

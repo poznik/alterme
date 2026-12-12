@@ -415,7 +415,9 @@ func Consent(m *Manifest) []Line {
 	if m.Data.Owner {
 		add("data", "Хранит записи со сферами (участвует в проверке канарейкой)")
 	}
-	if len(m.Network.Internet) > 0 {
+	if contains(m.Network.Internet, "*") {
+		add("network", "Выходит в интернет без ограничения адресов")
+	} else if len(m.Network.Internet) > 0 {
 		add("network", "Выходит в интернет; заявлено: %s. Адреса пока не ограничиваются", strings.Join(m.Network.Internet, ", "))
 	} else {
 		add("network", "В интернет не выходит")

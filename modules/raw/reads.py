@@ -29,11 +29,11 @@ SOURCES = SQL("WITH allowed AS NOT MATERIALIZED (SELECT * FROM sources s WHERE {
 RECORDS = SOURCES + SQL("""
     , visible AS NOT MATERIALIZED (
         SELECT r.seq, r.id, r.version, r.source_id AS source, r.external_id,
-               r.external_version, r.at, r.body, r.attachments, r.search_vector,
+               r.external_version, r.at, r.body, r.attachments, r.deleted, r.search_vector,
                s.sphere, s.revision, 'message'::text AS kind
         FROM records r JOIN allowed s ON s.id = r.source_id
     ), latest AS NOT MATERIALIZED (
-        SELECT * FROM visible v WHERE NOT EXISTS (
+        SELECT * FROM visible v WHERE NOT v.deleted AND NOT EXISTS (
             SELECT 1 FROM records n WHERE n.id = v.id AND n.version > v.version
         )
     )
@@ -43,7 +43,7 @@ ANCHOR = RECORDS + SQL("""
 """)
 COLUMNS = SQL("""
     SELECT seq, id, version, source, external_id, external_version,
-           at, body, attachments, sphere, revision, kind FROM
+           at, body, attachments, deleted, sphere, revision, kind FROM
 """)
 QUERIES = {
     "records.get": RECORDS
@@ -64,7 +64,7 @@ QUERIES = {
     """),
     "records.attachment": RECORDS
     + SQL("""
-        SELECT source, revision, attachments FROM visible WHERE id = %(id)s
+        SELECT source, revision, version, attachments FROM visible WHERE id = %(id)s
           AND (%(version)s::int IS NULL OR version = %(version)s)
         ORDER BY version DESC LIMIT 1
     """),
@@ -199,6 +199,14 @@ async def _attachment(app: Module, req: Request, store: Store, row: dict[str, An
                     (row["source"], row["revision"]),
                 )
                 current = await scope.fetchone()
+                if current and "version" not in req.body:
+                    # Check after locking the source, which serializes version writes.
+                    newer = await db.execute(
+                        "SELECT 1 FROM records WHERE id = %s AND version > %s LIMIT 1",
+                        (req.body["id"], row["version"]),
+                    )
+                    if await newer.fetchone():
+                        current = None
                 if (
                     not current
                     or not req.pass_
@@ -221,6 +229,8 @@ def _page(req: Request, rows: list[dict], limit: int) -> dict:
     remaining = PAGE_BYTES
     for row in rows[:limit]:
         del row["seq"]
+        if not row["deleted"]:
+            del row["deleted"]
         row["at"] = _utc(row["at"])
         row["link"] = f"{LINK}{row['id']}/{row['version']}"
         try:

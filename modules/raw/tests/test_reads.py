@@ -4,6 +4,7 @@ from threading import Event
 
 import pytest
 from alterme import BadRequest, Denied, FileRef, Internal, Module, envelope, ulid
+from alterme import Event as RawEvent
 from alterme.testing import CanaryCall, CanaryRecord, PassCanaries
 from conftest import prepare_bus
 from nats.aio.client import Client
@@ -109,6 +110,48 @@ async def test_current_rule_applies_to_every_version_and_method(store: Store, se
     await store.set_rule(moved["source"], moved["revision"], "skip", None, confirm_count=1)
     with pytest.raises(Denied):
         await read("records.open", {"link": first["link"]}, ["family", "work"])
+
+
+async def delete_message(store, first):
+    headers = envelope.build(instance="mail", type="raw.record.v1", spheres=["family"])
+    body = {
+        "source_key": "inbox",
+        "revision": first["revision"],
+        "kind": "message",
+        "external_id": first["external_id"],
+        "external_version": "deleted",
+        "at": "2026-01-03T03:04:05Z",
+        "body": {"text": ""},
+        "attachments": [],
+        "deleted": True,
+    }
+    await store.ingest(RawEvent("raw.record.v1", body, envelope.parse(headers), 1), None)
+
+
+async def test_deleted_message_only_visible_in_history_and_since(store, seed, read):
+    rid = await seed(text="Hello", attachment=b"example")
+    first = (await read("records.get", {"ids": [rid]}))["records"][0]
+    assert "deleted" not in first
+    await delete_message(store, first)
+    history = (await read("records.history", {"id": rid}))["records"]
+    assert history[0] == first and history[1]["deleted"] is True
+    assert (await read("records.since", {}))["records"] == history
+    assert (await read("records.search", {"text": "Hello"}))["records"] == []
+    assert sum(s["total"] for s in (await read("stats", {}))["stats"]) == 0
+    for method, params in (
+        ("records.get", {"ids": [rid]}),
+        ("records.thread", {"id": rid}),
+        ("records.attachment", {"id": rid, "n": 0}),
+    ):
+        with pytest.raises(Denied):
+            await read(method, params)
+    for method, params in (
+        ("records.open", {"link": first["link"]}),
+        ("records.attachment", {"id": rid, "version": 1, "n": 0}),
+    ):
+        assert await read(method, params)
+        with pytest.raises(Denied):
+            await read(method, params, ["work"])
 
 
 async def test_scope_before_pagination_and_source_local_thread(seed, read, raw_bus):
@@ -231,9 +274,10 @@ async def test_attachment_version_integrity_and_fresh_copy(store, seed, read, ra
         await read("records.attachment", body, ["work"])
 
 
-async def test_attachment_revoked_during_digest_check(store, seed, read, monkeypatch):
+@pytest.mark.parametrize("reason", ["skip", "deleted"])
+async def test_attachment_revoked_during_digest_check(store, seed, read, monkeypatch, reason):
     rid = await seed(attachment=b"example")
-    _, folder = await store.list_sources()
+    first = (await read("records.get", {"ids": [rid]}))["records"][0]
     checking, resume = Event(), Event()
     verify = reads._verify
 
@@ -246,7 +290,10 @@ async def test_attachment_revoked_during_digest_check(store, seed, read, monkeyp
     pending = asyncio.create_task(read("records.attachment", {"id": rid, "n": 0}))
     try:
         assert await asyncio.to_thread(checking.wait, 5)
-        await store.set_rule(folder["id"], folder["revision"], "skip", None, confirm_count=1)
+        if reason == "deleted":
+            await delete_message(store, first)
+        else:
+            await store.set_rule(first["source"], first["revision"], "skip", None, confirm_count=1)
     finally:
         resume.set()
     with pytest.raises(Denied):
