@@ -151,6 +151,38 @@
   "additionalProperties": false,
   "allOf": [
     {
+      "properties": {
+        "uses": {"properties": {"rpc": {"items": {
+          "properties": {"interface": {"not": {"const": "llm.v1"}}}
+        }}}},
+        "provides": {"properties": {"rpc": {"items": {
+          "if": {"properties": {"interface": {"const": "llm-provider.v1"}}},
+          "then": {"properties": {"methods": {"items": {"enum": ["complete", "capabilities", "status"]}}}}
+        }}}}
+      },
+      "if": {"properties": {"id": {"const": "ai-router"}}},
+      "then": {
+        "properties": {
+          "kind": {"const": "ai"},
+          "instances": {"const": "one"},
+          "provides": {"properties": {"rpc": {"items": {
+            "if": {"properties": {"interface": {"const": "llm.v1"}}},
+            "then": {"properties": {"methods": {"const": ["complete"]}}}
+          }}}}
+        }
+      },
+      "else": {
+        "properties": {
+          "provides": {"properties": {"rpc": {"items": {
+            "properties": {"interface": {"not": {"const": "llm.v1"}}}
+          }}}},
+          "uses": {"properties": {"rpc": {"items": {
+            "properties": {"interface": {"not": {"const": "llm-provider.v1"}}}
+          }}}}
+        }
+      }
+    },
+    {
       "if": {"properties": {"kind": {"const": "collector"}}},
       "then": {
         "properties": {
@@ -205,7 +237,7 @@
       "type": "object",
       "required": ["op", "kind"],
       "properties": {
-        "op": {"$ref": "#/$defs/method"},
+        "op": {"$ref": "#/$defs/method", "maxLength": 128},
         "kind": {"enum": ["llm", "stt", "embed"]},
         "tier": {"enum": ["fast", "standard", "strong"]},
         "needs": {"type": "array", "items": {"enum": ["json", "tools", "vision", "pdf"]}, "uniqueItems": true},

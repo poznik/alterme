@@ -192,6 +192,15 @@ describe("catalog and instances", () => {
     expect(parseInstanceDetail({ ...detail, pending_restored: true })?.pendingRestored).toBe(true);
     expect(parseInstanceDetail({ ...detail, pending_restored: false })?.pendingRestored).toBe(false);
     expect(parseInstanceDetail({ ...detail, pending_restored: 1 })).toBeNull();
+    const ai_registry = {
+      operations: { "assistant.chat": ["chat"] },
+      providers: { "model-a": "llm-fake" },
+      spheres_unavailable: true,
+    };
+    expect(parseInstanceDetail({ ...detail, ai_registry })?.aiRegistry).toEqual({
+      operations: ai_registry.operations, providers: ai_registry.providers, spheres: [], spheresUnavailable: true,
+    });
+    expect(parseInstanceDetail({ ...detail, ai_registry: { ...ai_registry, providers: { x: 42 } } })).toBeNull();
     const pages = [{ path: "/ui/demo/", title: "Блокнот" }];
     expect(parseInstanceDetail({ ...detail, ui_pages: pages })?.uiPages).toEqual(pages);
     for (const path of ["/ui/other/", "/ui/demo/../gate/", "//example.com/", "/ui/demo/%2e%2e/gate/"]) {

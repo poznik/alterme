@@ -349,6 +349,14 @@ class Module:
             name, version = split_interface(rpc.interface)
             base = f"rpc.{name}.{version}.{rpc.method}"
             cb = self._request_cb(rpc)
+            if rpc.interface == "llm.v1":
+                running.subs.append(
+                    await self.nc.subscribe(f"{base}._from.*.>", queue=rpc.interface, cb=cb)
+                )
+                continue
+            if rpc.interface == "llm-provider.v1":
+                running.subs.append(await self.nc.subscribe(f"{base}.{inst.name}", cb=cb))
+                continue
             if _collector_rpc(rpc.interface, rpc.method):
                 running.subs.append(
                     await self.nc.subscribe(f"{base}._from.*", queue=rpc.interface, cb=cb)
@@ -450,6 +458,8 @@ class Module:
                 if not msg.reply.startswith(f"_INBOX.{env.instance}."):
                     raise BadRequest("ce-source does not match the reply address")
                 collector = _collector_rpc(rpc.interface, rpc.method)
+                if rpc.interface in ("llm.v1", "llm-provider.v1") and env.pass_token is not None:
+                    raise BadRequest("model calls do not accept a pass")
                 if collector:
                     if msg.subject != f"rpc.{rpc.interface}.{rpc.method}._from.{env.instance}":
                         raise BadRequest("ce-source does not match the collector address")
@@ -464,6 +474,16 @@ class Module:
                         raise Denied("this pass cannot be used for RPC")
                     proof.verify_request(pass_.confirmation_key, msg.subject, headers, msg.data)
                 body = envelope.decode_body(msg.data)
+                if rpc.interface == "llm.v1":
+                    op = body.get("op") if isinstance(body, dict) else None
+                    if not isinstance(op, str) or msg.subject != (
+                        f"rpc.llm.v1.complete._from.{env.instance}.{op}"
+                    ):
+                        raise BadRequest("operation or sender does not match the model address")
+                if rpc.interface == "llm-provider.v1" and msg.subject != (
+                    f"rpc.llm-provider.v1.{rpc.method}.{self.instance.name}"
+                ):
+                    raise BadRequest("model connector requires an instance")
                 if collector:
                     _check_collector_body(rpc.method, body)
                 else:
@@ -523,13 +543,32 @@ class Module:
         instance: str | None = None,
         pass_: Pass | IssuedPass | str | None = None,
         spheres: list[str] | tuple[str, ...] | None = None,
-        timeout: float = REQUEST_TIMEOUT,
+        timeout: float | None = None,
     ) -> Any:
         """Call a method of another module; returns the body of ``ok`` or raises."""
-        if self._manifest is not None and method not in self._manifest.uses_rpc.get(
+        if interface == "llm.v1":
+            op = body.get("op") if isinstance(body, dict) else None
+            if (
+                method != "complete"
+                or not isinstance(op, str)
+                or not self._manifest
+                or op not in self._manifest.llm_operations
+            ):
+                raise PermissionError("operation is not in uses.ai of the manifest")
+            if instance is not None or pass_ is not None:
+                raise BadRequest("model calls do not accept an instance or a pass")
+        elif self._manifest is not None and method not in self._manifest.uses_rpc.get(
             interface, frozenset()
         ):
             raise PermissionError(f"{interface} {method} is not in uses.rpc of the manifest")
+        if interface == "llm-provider.v1":
+            if not self._manifest or self._manifest.id != "ai-router":
+                raise PermissionError("only the AI router may call a model connector")
+            if not instance or not envelope.INSTANCE.fullmatch(instance) or pass_ is not None:
+                raise BadRequest("model connectors require an instance and do not accept a pass")
+        if timeout is None:
+            # The longest configured conversation deadline is two minutes.
+            timeout = 125.0 if interface == "llm.v1" else REQUEST_TIMEOUT
         return await self._call(interface, method, body, instance, pass_, spheres, timeout)
 
     async def _call(
@@ -545,7 +584,9 @@ class Module:
         name, version = split_interface(interface)
         subject = f"rpc.{name}.{version}.{method}"
         collector = _collector_rpc(interface, method)
-        if collector:
+        if interface == "llm.v1":
+            subject += f"._from.{self.instance.name}.{body['op']}"
+        elif collector:
             if instance is not None or pass_ is not None:
                 raise BadRequest("collector requests do not accept an instance or a pass")
             _check_collector_body(method, body)

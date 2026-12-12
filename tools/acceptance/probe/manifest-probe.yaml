@@ -14,6 +14,8 @@ provides:
   events:
     - probe.pinged.v1
 uses:
+  ai:
+    - {op: assistant.chat, kind: llm, mode: sync, needs: [tools]}
   rpc:
     - interface: probe.v1
       methods: [ping, secret, demo.check]

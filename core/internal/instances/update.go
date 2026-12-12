@@ -88,7 +88,7 @@ func (m *Manager) AvailableUpdates(ctx context.Context, name string) ([]UpdateOp
 		}
 		lines := manifest.Consent(cand)
 		diff := manifest.DiffRights(curMan, cand)
-		_, cfgErr := ValidateConfig(cand.Config, curCfg)
+		_, cfgErr := validateModuleConfig(cand, curCfg)
 		missing := []manifest.Secret{}
 		for _, s := range cand.Secrets {
 			if s.Setup == "login" {
@@ -172,7 +172,7 @@ func (m *Manager) Update(ctx context.Context, name string, req UpdateRequest) (S
 	if rawCfg == nil {
 		_ = json.Unmarshal(r.Config, &rawCfg)
 	}
-	cleanCfg, err := ValidateConfig(newMan.Config, rawCfg)
+	cleanCfg, err := validateModuleConfig(newMan, rawCfg)
 	if err != nil {
 		return Summary{}, err
 	}

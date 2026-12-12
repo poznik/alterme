@@ -15,12 +15,12 @@ root=$(cd "$here/../.." && pwd)
 ctx=$(mktemp -d)
 trap 'rm -rf "$ctx"' EXIT
 
-mkdir -p "$ctx/sdk/python" "$ctx/modules/demo" "$ctx/modules/raw" "$ctx/modules/collector-imap"
+mkdir -p "$ctx/sdk/python" "$ctx/modules"
 cp -R "$root/contracts" "$ctx/contracts"
 cp -R "$root/sdk/python/src" "$root/sdk/python/pyproject.toml" "$root/sdk/python/README.md" "$ctx/sdk/python/"
-cp -R "$root/modules/demo/." "$ctx/modules/demo/"
-cp -R "$root/modules/raw/." "$ctx/modules/raw/"
-cp -R "$root/modules/collector-imap/." "$ctx/modules/collector-imap/"
+for id in demo raw collector-imap ai-router llm-deepseek; do
+  cp -R "$root/modules/$id" "$ctx/modules/"
+done
 printf '%s\n' '**/__pycache__' '**/.venv' '**/*.py[cod]' > "$ctx/.dockerignore"
 
 build_entry() {
@@ -43,13 +43,17 @@ demo_11=$(build_entry modules/demo alterme-demo 1.1.0 alterme-1.1.0.yaml)
 demo_20=$(build_entry modules/demo alterme-demo 2.0.0 alterme-2.0.0.yaml)
 raw=$(build_entry modules/raw alterme-raw 1.0.0 alterme.yaml)
 imap=$(build_entry modules/collector-imap alterme-collector-imap 1.0.0 alterme.yaml)
-set -- --entry "$demo_10" --entry "$demo_11" --entry "$demo_20" --entry "$raw" --entry "$imap"
+router=$(build_entry modules/ai-router alterme-ai-router 1.0.0 alterme.yaml)
+deepseek=$(build_entry modules/llm-deepseek alterme-llm-deepseek 1.0.0 alterme.yaml)
+set -- --entry "$demo_10" --entry "$demo_11" --entry "$demo_20" --entry "$raw" --entry "$imap" --entry "$router" --entry "$deepseek"
 if [ "$with_probes" = --with-probes ]; then
   mkdir -p "$ctx/tools/acceptance/probe"
   cp -R "$here/probe/." "$ctx/tools/acceptance/probe/"
+  cp -R "$here/llm-fake" "$ctx/tools/acceptance/"
+  fake=$(build_entry tools/acceptance/llm-fake alterme-llm-fake 1.0.0 alterme.yaml)
   probe=$(build_entry tools/acceptance/probe alterme-probe 1.0.0 manifest-probe.yaml)
   probe_net=$(build_entry tools/acceptance/probe alterme-probe-net 1.0.0 manifest-probe-net.yaml)
-  set -- "$@" --entry "$probe" --entry "$probe_net"
+  set -- "$@" --entry "$probe" --entry "$probe_net" --entry "$fake"
 fi
 
 uv --project "$root/sdk/python" run python "$here/../catalog.py" --out "$out" "$@"

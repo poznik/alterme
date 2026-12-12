@@ -154,7 +154,17 @@ func calledMethods(r RPC, all []Instance) []string {
 // The requester chooses the reply address. Limit replies to caller inboxes
 // instead of letting an incoming message grant arbitrary publish permissions.
 func canCall(caller, provider *Manifest) bool {
+	if provider.ID == "ai-router" && provider.providesMethod("llm.v1", "complete") {
+		for _, op := range caller.Uses.AI {
+			if op.SyncLLM() {
+				return true
+			}
+		}
+	}
 	for _, r := range caller.Uses.RPC {
+		if r.Interface == "llm.v1" || (r.Interface == "llm-provider.v1" && caller.ID != "ai-router") {
+			continue
+		}
 		for _, p := range provider.Provides.RPC {
 			if p.Interface != r.Interface {
 				continue
@@ -206,6 +216,16 @@ func Rights(self Instance, all []Instance) Permissions {
 		name, ver := splitInterface(r.Interface)
 		for _, method := range r.Methods {
 			base := rpcSubject(r.Interface, method)
+			if r.Interface == "llm.v1" {
+				if m.ID == "ai-router" && method == "complete" {
+					sub[base+"._from.*.> llm.v1"] = true
+				}
+				continue
+			}
+			if r.Interface == "llm-provider.v1" {
+				sub[base+"."+s] = true
+				continue
+			}
 			if r.Interface == "raw.v1" && collectorMethod(method) {
 				sub[base+"._from.* raw.v1"] = true
 				continue
@@ -218,7 +238,15 @@ func Rights(self Instance, all []Instance) Permissions {
 			}
 		}
 	}
+	for _, op := range m.Uses.AI {
+		if op.SyncLLM() {
+			pub["rpc.llm.v1.complete._from."+s+"."+op.Op] = true
+		}
+	}
 	for _, r := range m.Uses.RPC {
+		if r.Interface == "llm.v1" || (r.Interface == "llm-provider.v1" && m.ID != "ai-router") {
+			continue
+		}
 		if r.Interface == "raw.v1" && m.Kind == "collector" {
 			// Never expand an omitted list to all methods of the provider.
 			for _, method := range r.Methods {
@@ -236,7 +264,9 @@ func Rights(self Instance, all []Instance) Permissions {
 			if reservedCollectorSubject(base) {
 				continue
 			}
-			pub[base] = true
+			if r.Interface != "llm-provider.v1" {
+				pub[base] = true
+			}
 			for _, p := range all {
 				addressed := base + "." + p.Name
 				if p.Manifest.providesMethod(r.Interface, method) && !reservedCollectorSubject(addressed) {
@@ -399,7 +429,11 @@ func Consent(m *Manifest) []Line {
 		add("uses.events", "Получает события %s", t)
 	}
 	for _, a := range m.Uses.AI {
-		add("uses.ai", "Просит ИИ (%s): операция %s", a.Kind, a.Op)
+		if a.SyncLLM() {
+			add("uses.ai", "Передаёт данные модели через маршрутизатор для операции %s", a.Op)
+		} else {
+			add("uses.ai", "Просит ИИ (%s): операция %s", a.Kind, a.Op)
+		}
 	}
 	for _, t := range m.Provides.Tools {
 		add("provides.tools", "Даёт модели инструмент %s (%s)", t.Name, t.Kind)

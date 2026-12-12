@@ -203,7 +203,15 @@ export type InstanceSummary = {
 
 export type SecretState = SecretSpec & { set: boolean };
 
+export type AIRegistry = {
+  operations: Record<string, string[]>;
+  providers: Record<string, string>;
+  spheres: Sphere[];
+  spheresUnavailable: boolean;
+};
+
 export type InstanceDetail = InstanceSummary & {
+  aiRegistry?: AIRegistry;
   uiPages?: { path: string; title: string }[];
   dataAccess?: string;
   serviceSpheres?: string[];
@@ -357,6 +365,29 @@ export function parseInstanceDetail(v: unknown): InstanceDetail | null {
     rights,
   };
   if (typeof v.data_access === "string") out.dataAccess = v.data_access;
+  if (v.ai_registry !== undefined) {
+    if (!isRecord(v.ai_registry)) return null;
+    const { operations, providers, spheres, spheres_unavailable } = v.ai_registry;
+    if (!isRecord(operations) || !isRecord(providers)) return null;
+    const options = parseArray(spheres ?? [], parseSphere);
+    if (!options) return null;
+    const registry: AIRegistry = {
+      operations: Object.create(null),
+      providers: Object.create(null),
+      spheres: options,
+      spheresUnavailable: spheres_unavailable === true,
+    };
+    for (const [op, modules] of Object.entries(operations)) {
+      const ids = parseStringArray(modules);
+      if (!ids) return null;
+      registry.operations[op] = ids;
+    }
+    for (const [instance, module] of Object.entries(providers)) {
+      if (typeof module !== "string") return null;
+      registry.providers[instance] = module;
+    }
+    out.aiRegistry = registry;
+  }
   if (v.ui_pages !== undefined) {
     const pages = parseArray(v.ui_pages, (page) => {
       if (!isRecord(page) || typeof page.path !== "string" || typeof page.title !== "string") return null;

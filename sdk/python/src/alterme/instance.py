@@ -82,6 +82,7 @@ class Manifest:
     provides_rpc: frozenset[tuple[str, str]] = frozenset()  # (interface, method)
     uses_events: frozenset[str] = frozenset()
     uses_rpc: dict[str, frozenset[str]] = field(default_factory=dict)
+    llm_operations: frozenset[str] = frozenset()
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Manifest:
@@ -103,6 +104,11 @@ class Manifest:
                 item["interface"]: frozenset(item.get("methods") or [])
                 for item in uses.get("rpc") or []
             },
+            llm_operations=frozenset(
+                item["op"]
+                for item in uses.get("ai") or []
+                if item["kind"] == "llm" and item.get("mode", "sync") == "sync"
+            ),
         )
 
     @classmethod

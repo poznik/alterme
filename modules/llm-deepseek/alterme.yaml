@@ -1,0 +1,18 @@
+manifest: 1
+id: llm-deepseek
+version: 1.0.0
+name: DeepSeek
+summary: Отправляет диалог и описания инструментов в DeepSeek по запросу ИИ-маршрутизатора.
+kind: ai
+license: Apache-2.0
+image: 127.0.0.1:5000/alterme-llm-deepseek
+instances: many
+provides:
+  rpc:
+    - interface: llm-provider.v1
+      methods: [complete, status, capabilities]
+data: {access: none}
+network:
+  internet: [api.deepseek.com]
+secrets:
+  - {key: api_key, title: Ключ API DeepSeek}
