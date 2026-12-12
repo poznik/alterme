@@ -23,6 +23,27 @@ provides:
         - sources.list
         - stats
   events: [raw.stored.v1, raw.relabeled.v1, audit.release.v1]
+  tools:
+    - name: records.search
+      kind: read
+      description: Найти письма по словам из темы и текста. Передавайте ключевые слова без служебных слов.
+      input:
+        type: object
+        additionalProperties: false
+        required: [text]
+        properties:
+          text: {type: string, minLength: 1, maxLength: 256}
+          limit: {type: integer, minimum: 1, maximum: 10}
+    - name: records.thread
+      kind: read
+      description: Прочитать ветку ранее найденного письма по его идентификатору.
+      input:
+        type: object
+        additionalProperties: false
+        required: [id]
+        properties:
+          id: {type: string, pattern: '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'}
+          limit: {type: integer, minimum: 1, maximum: 10}
 uses:
   events: [raw.record.v1]
 data: {access: none, owner: true}

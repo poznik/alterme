@@ -1,9 +1,9 @@
 #!/bin/sh
-# Start tools/test-nats.sh up first. Only storage tests need Postgres.
+# Start tools/test-nats.sh up first. Tests using raw also need Postgres.
 set -eu
 case "${1:-}" in
-  demo|raw|collector-imap|ai-router|llm-deepseek) module=$1 ;;
-  *) echo "usage: $0 demo|raw|collector-imap|ai-router|llm-deepseek" >&2; exit 2 ;;
+  demo|raw|collector-imap|ai-router|llm-deepseek|assistant|channel-telegram) module=$1 ;;
+  *) echo "usage: $0 demo|raw|collector-imap|ai-router|llm-deepseek|assistant|channel-telegram" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/.."
 if [ -z "${UV_PROJECT_ENVIRONMENT:-}" ] && grep -qi microsoft /proc/version 2>/dev/null; then
@@ -17,8 +17,12 @@ fi
 )
 
 export ALTERME_REQUIRE_NATS=1
+if [ "$module" = assistant ]; then
+  uv run --project sdk/python --locked ruff check --config sdk/python/pyproject.toml tools/acceptance/chat_data.py
+  uv run --project sdk/python --locked ruff format --check --config sdk/python/pyproject.toml tools/acceptance/chat_data.py
+fi
 case "$module" in
-  ai-router|llm-deepseek)
+  ai-router|llm-deepseek|channel-telegram)
     if [ "$module" = ai-router ]; then
       uv run --project sdk/python --locked ruff check --config sdk/python/pyproject.toml tools/acceptance/llm-fake/
       uv run --project sdk/python --locked ruff format --check --config sdk/python/pyproject.toml tools/acceptance/llm-fake/
@@ -51,7 +55,7 @@ port=$(docker port "$pg" 5432/tcp)
 dsn="postgresql://postgres:$password@$port/postgres"
 case "$module" in
   demo) export ALTERME_DEMO_TEST_DSN="$dsn" ;;
-  raw|collector-imap) export ALTERME_RAW_TEST_DSN="$dsn" ;;
+  raw|collector-imap|assistant) export ALTERME_RAW_TEST_DSN="$dsn" ;;
 esac
 if [ "$module" = collector-imap ]; then
   # A private one-day certificate exercises the normal verified IMAPS connection.

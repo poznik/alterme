@@ -349,6 +349,9 @@ class Module:
             name, version = split_interface(rpc.interface)
             base = f"rpc.{name}.{version}.{rpc.method}"
             cb = self._request_cb(rpc)
+            if rpc.interface == "assistant.v1" and rpc.method == "message":
+                running.subs.append(await self.nc.subscribe(f"{base}._from.*.{inst.name}", cb=cb))
+                continue
             if rpc.interface == "llm.v1":
                 running.subs.append(
                     await self.nc.subscribe(f"{base}._from.*.>", queue=rpc.interface, cb=cb)
@@ -458,6 +461,13 @@ class Module:
                 if not msg.reply.startswith(f"_INBOX.{env.instance}."):
                     raise BadRequest("ce-source does not match the reply address")
                 collector = _collector_rpc(rpc.interface, rpc.method)
+                chat = rpc.interface == "assistant.v1" and rpc.method == "message"
+                if chat and (
+                    msg.subject
+                    != f"rpc.assistant.v1.message._from.{env.instance}.{self.instance.name}"
+                    or env.pass_token is not None
+                ):
+                    raise BadRequest("invalid channel or assistant address")
                 if rpc.interface in ("llm.v1", "llm-provider.v1") and env.pass_token is not None:
                     raise BadRequest("model calls do not accept a pass")
                 if collector:
@@ -496,7 +506,9 @@ class Module:
                             raise BadRequest(details={"errors": found})
                 if rpc.needs_pass and pass_ is None:
                     raise Denied("no pass")
-                addressed = msg.subject == f"rpc.{name}.{version}.{rpc.method}.{self.instance.name}"
+                addressed = (
+                    chat or msg.subject == f"rpc.{name}.{version}.{rpc.method}.{self.instance.name}"
+                )
                 result = await rpc.fn(
                     Request(rpc.interface, rpc.method, body, env, pass_=pass_, addressed=addressed)
                 )
@@ -584,7 +596,11 @@ class Module:
         name, version = split_interface(interface)
         subject = f"rpc.{name}.{version}.{method}"
         collector = _collector_rpc(interface, method)
-        if interface == "llm.v1":
+        if interface == "assistant.v1" and method == "message":
+            if not instance or not envelope.INSTANCE.fullmatch(instance) or pass_ is not None:
+                raise BadRequest("assistant messages require an instance and do not accept a pass")
+            subject += f"._from.{self.instance.name}.{instance}"
+        elif interface == "llm.v1":
             subject += f"._from.{self.instance.name}.{body['op']}"
         elif collector:
             if instance is not None or pass_ is not None:
@@ -632,6 +648,14 @@ class Module:
 
     async def _call_gate(self, interface: str, method: str, body: Any) -> Any:
         return await self._call(interface, method, body, None, None, None, REQUEST_TIMEOUT)
+
+    async def places(self) -> list[dict[str, Any]]:
+        """Fetch current places visible to this channel or assistant. Never cache permissions."""
+        reply = await self._call_gate("gate.v1", "places.list", {})
+        places = reply.get("places") if isinstance(reply, dict) else None
+        if not isinstance(places, list) or not all(isinstance(p, dict) for p in places):
+            raise Internal("invalid places response")
+        return places
 
     # -- events ------------------------------------------------------------------------
 

@@ -18,7 +18,7 @@ trap 'rm -rf "$ctx"' EXIT
 mkdir -p "$ctx/sdk/python" "$ctx/modules"
 cp -R "$root/contracts" "$ctx/contracts"
 cp -R "$root/sdk/python/src" "$root/sdk/python/pyproject.toml" "$root/sdk/python/README.md" "$ctx/sdk/python/"
-for id in demo raw collector-imap ai-router llm-deepseek; do
+for id in demo raw collector-imap ai-router llm-deepseek channel-telegram assistant; do
   cp -R "$root/modules/$id" "$ctx/modules/"
 done
 printf '%s\n' '**/__pycache__' '**/.venv' '**/*.py[cod]' > "$ctx/.dockerignore"
@@ -45,7 +45,10 @@ raw=$(build_entry modules/raw alterme-raw 1.0.0 alterme.yaml)
 imap=$(build_entry modules/collector-imap alterme-collector-imap 1.0.0 alterme.yaml)
 router=$(build_entry modules/ai-router alterme-ai-router 1.0.0 alterme.yaml)
 deepseek=$(build_entry modules/llm-deepseek alterme-llm-deepseek 1.0.0 alterme.yaml)
-set -- --entry "$demo_10" --entry "$demo_11" --entry "$demo_20" --entry "$raw" --entry "$imap" --entry "$router" --entry "$deepseek"
+channel=$(build_entry modules/channel-telegram alterme-channel-telegram 1.0.0 alterme.yaml)
+assistant=$(build_entry modules/assistant alterme-assistant 1.0.0 alterme.yaml)
+set -- --entry "$demo_10" --entry "$demo_11" --entry "$demo_20" --entry "$raw" --entry "$imap" \
+  --entry "$router" --entry "$deepseek" --entry "$channel" --entry "$assistant"
 if [ "$with_probes" = --with-probes ]; then
   mkdir -p "$ctx/tools/acceptance/probe"
   cp -R "$here/probe/." "$ctx/tools/acceptance/probe/"

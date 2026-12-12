@@ -34,7 +34,7 @@ type PlaceUsage struct {
 // required operation such as setting service spheres.
 var ErrGateUnavailable = errors.New("вахтёр недоступен")
 
-func (m *Manager) ensureGateCoreSub(sub *nats.Subscription) *nats.Subscription {
+func (m *Manager) ensureCoreSub(sub *nats.Subscription, subject string, handler nats.MsgHandler) *nats.Subscription {
 	if m.bus == nil {
 		return nil
 	}
@@ -45,9 +45,9 @@ func (m *Manager) ensureGateCoreSub(sub *nats.Subscription) *nats.Subscription {
 	if err != nil || !nc.IsConnected() {
 		return nil
 	}
-	newSub, err := nc.Subscribe("rpc.core.v1.instances.list", m.handleCoreInstancesList)
+	newSub, err := nc.Subscribe(subject, handler)
 	if err != nil {
-		m.logger.Debug("subscribe rpc.core.v1.instances.list failed", "err", err)
+		m.logger.Debug("subscribe core RPC failed", "subject", subject, "err", err)
 		return nil
 	}
 	return newSub
@@ -82,7 +82,11 @@ func (m *Manager) replyBus(ctx context.Context, msg *nats.Msg, status string, bo
 	out.Header.Set("ce-specversion", "1.0")
 	out.Header.Set("ce-id", newBusULID(now))
 	out.Header.Set("ce-source", "alterme://core")
-	out.Header.Set("ce-type", "core.instances.list.reply.v1")
+	replyType := "core.instances.list.reply.v1"
+	if msg.Subject == toolsSubject {
+		replyType = "core.tools.list.reply.v1"
+	}
+	out.Header.Set("ce-type", replyType)
 	out.Header.Set("ce-time", now.Format(time.RFC3339Nano))
 	out.Header.Set("content-type", "application/json")
 	if tp := msg.Header.Get("traceparent"); tp != "" {
@@ -91,7 +95,7 @@ func (m *Manager) replyBus(ctx context.Context, msg *nats.Msg, status string, bo
 		out.Header.Set("traceparent", newBusTraceparent())
 	}
 	if err := m.signCoreSync(ctx, out, msg.Header.Get("ce-id")); err != nil {
-		m.logger.Warn("sign instance snapshot reply", "err", err)
+		m.logger.Warn("sign core RPC reply", "err", err)
 		return
 	}
 	_ = nc.PublishMsg(out)
@@ -144,13 +148,6 @@ func (m *Manager) snapshotInstances(ctx context.Context) ([]gate.InstanceInfo, e
 				acts = append(acts, t.Act)
 			}
 		}
-		isChannel := false
-		for _, rpc := range man.Provides.RPC {
-			if rpc.Interface == "channel.v1" {
-				isChannel = true
-				break
-			}
-		}
 		running := false
 		if r.Desired == store.DesiredRunning {
 			st, ok := m.sup.Status(componentName(r.Name))
@@ -170,7 +167,7 @@ func (m *Manager) snapshotInstances(ctx context.Context) ([]gate.InstanceInfo, e
 			Name:       r.Name,
 			DataAccess: access,
 			DataOwner:  man.Data.Owner,
-			IsChannel:  isChannel,
+			IsChannel:  man.IsChannel(),
 			Acts:       acts,
 			Running:    running,
 			NKey:       publicKeys[natsconf.ModuleUser(r.Name)],

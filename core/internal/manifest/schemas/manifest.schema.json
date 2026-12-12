@@ -28,7 +28,7 @@
               "interface": {
                 "allOf": [
                   {"$ref": "#/$defs/interface"},
-                  {"not": {"const": "gate.v1"}}
+                  {"not": {"enum": ["gate.v1", "core.v1"]}}
                 ]
               },
               "methods": {"type": "array", "items": {"$ref": "#/$defs/method"}, "minItems": 1, "uniqueItems": true}
@@ -150,6 +150,37 @@
   },
   "additionalProperties": false,
   "allOf": [
+    {
+      "if": {"properties": {"kind": {"const": "assistant"}}},
+      "then": {"properties": {
+        "provides": {"properties": {"rpc": {"items": {
+          "if": {"properties": {"interface": {"const": "assistant.v1"}}},
+          "then": {"properties": {"methods": {"const": ["message"]}}}
+        }}}},
+        "uses": {"properties": {"rpc": {"items": {
+          "if": {"properties": {"interface": {"const": "core.v1"}}},
+          "then": {"required": ["methods"], "properties": {"methods": {"const": ["tools.list"]}}}
+        }}}}
+      }},
+      "else": {"properties": {
+        "provides": {"properties": {"rpc": {"items": {
+          "properties": {"interface": {"not": {"const": "assistant.v1"}}}
+        }}}},
+        "uses": {"properties": {"rpc": {"items": {
+          "properties": {"interface": {"not": {"const": "core.v1"}}}
+        }}}}
+      }}
+    },
+    {
+      "if": {"properties": {"kind": {"const": "channel"}}},
+      "then": {"properties": {"uses": {"properties": {"rpc": {"items": {
+        "if": {"properties": {"interface": {"const": "assistant.v1"}}},
+        "then": {"required": ["methods"], "properties": {"methods": {"const": ["message"]}}}
+      }}}}}},
+      "else": {"properties": {"uses": {"properties": {"rpc": {"items": {
+        "properties": {"interface": {"not": {"const": "assistant.v1"}}}
+      }}}}}}
+    },
     {
       "properties": {
         "uses": {"properties": {"rpc": {"items": {
