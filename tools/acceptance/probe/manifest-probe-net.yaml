@@ -3,7 +3,7 @@ id: probe-net
 version: 1.0.0
 name: Проба с интернетом и данными
 summary: Модуль приёмки с интернетом, каналом, служебным доступом и канарейкой.
-kind: other
+kind: channel
 license: Apache-2.0
 image: 127.0.0.1:5000/alterme-probe-net
 instances: many
@@ -17,6 +17,8 @@ provides:
     - probe.pinged.v1
 uses:
   rpc:
+    - interface: assistant.v1
+      methods: [message]
     - interface: probe.v1
       methods: [ping]
   events:

@@ -388,13 +388,16 @@ func (m *Manager) Run(ctx context.Context) {
 
 	m.recover(ctx)
 
-	var sub, gateSub *nats.Subscription
+	var sub, gateSub, toolsSub *nats.Subscription
 	defer func() {
 		if sub != nil {
 			_ = sub.Unsubscribe()
 		}
 		if gateSub != nil {
 			_ = gateSub.Unsubscribe()
+		}
+		if toolsSub != nil {
+			_ = toolsSub.Unsubscribe()
 		}
 		// A health callback may still be scheduling its last restore request.
 		m.bgMu.Lock()
@@ -409,7 +412,8 @@ func (m *Manager) Run(ctx context.Context) {
 
 	for {
 		sub = m.ensureHealthSub(sub)
-		gateSub = m.ensureGateCoreSub(gateSub)
+		gateSub = m.ensureCoreSub(gateSub, "rpc.core.v1.instances.list", m.handleCoreInstancesList)
+		toolsSub = m.ensureCoreSub(toolsSub, toolsSubject, m.handleToolsList)
 		m.syncReady(ctx)
 		m.flushGateSync(ctx)
 		m.checkSilent(ctx)

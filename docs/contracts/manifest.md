@@ -104,7 +104,12 @@ ui:
 - Имена экземпляров `core`, `sys`, `gate` заняты.
 - Права к вахтёру (`gate.v1`) ядро выводит само по `data.access` и `channel.v1`:
   всем — `keys`, `pass` — `pass.issue` и `places.list`, `service` — `pass.service`,
-  каналу (`channel.v1`) — `places.list`. Указывать `gate.v1` в `uses.rpc` нельзя.
+  каналу (предоставляет `channel.v1` или запрашивает `assistant.v1.message` с
+  видом `channel`) — `places.list`. Указывать `gate.v1` в `uses.rpc` нельзя.
+- В [разговоре](chat.md) только `kind: channel` может запросить `assistant.v1`
+  с `methods: [message]`. Интерфейс предоставляет `kind: assistant`.
+  Только помощник может явно запросить `core.v1` с `methods: [tools.list]`.
+  Модули не могут предоставлять `core.v1`.
 
 Если адрес сервера задаёт сам владелец, например для IMAP, список
 `network.internet: ["*"]` явно сообщает о доступе к произвольному адресу.

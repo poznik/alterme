@@ -52,5 +52,6 @@ api_post PUT "$policy" /api/instances/router/config | grep -q '"restarted":false
 ai_request ok || fail "AI permitted route or sphere check"
 api_post PUT '{"config":{}}' /api/instances/router/config | grep -q '"restarted":false' || fail "AI policy reset"
 ai_request denied || fail "AI route survived revocation"
+. "$here/acceptance/chat.sh"
 delete_instance router
 delete_instance model-a

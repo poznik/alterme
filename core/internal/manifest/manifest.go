@@ -99,9 +99,11 @@ type RPC struct {
 
 // Tool is a model tool the module declares.
 type Tool struct {
-	Name string `json:"name"`
-	Kind string `json:"kind"`
-	Act  string `json:"act,omitempty"`
+	Name        string          `json:"name"`
+	Kind        string          `json:"kind"`
+	Act         string          `json:"act,omitempty"`
+	Description string          `json:"description"`
+	Input       json.RawMessage `json:"input"`
 }
 
 // AI is an operation of the AI router.

@@ -1,0 +1,24 @@
+manifest: 1
+id: channel-telegram
+version: 1.0.0
+name: Telegram
+summary: Передаёт текстовые вопросы помощнику и отвечает в привязанных чатах и темах.
+kind: channel
+license: Apache-2.0
+image: 127.0.0.1:5000/alterme-channel-telegram
+instances: many
+provides:
+  rpc:
+    - interface: channel.v1
+      methods: [capabilities]
+uses:
+  rpc:
+    - interface: assistant.v1
+      methods: [message]
+data: {access: none}
+storage: {volume: true}
+backup: [volume]
+network:
+  internet: [api.telegram.org]
+secrets:
+  - {key: bot_token, title: Токен бота Telegram}

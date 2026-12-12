@@ -119,6 +119,8 @@
 | `uses.rpc` | `rpc.и.м`; `rpc.и.м.п` для каждого установленного поставщика `п` | — |
 | [Запросы сборщика](contracts/bus.md#запросы-сборщика) вместо двух строк выше | у сборщика только `rpc.raw.v1.м._from.с` | у сырья только `rpc.raw.v1.м._from.*` в группе `raw.v1` |
 | [Операция модели](contracts/bus.md#вызов-модели) из `uses.ai` | `rpc.llm.v1.complete._from.с.<операция>` | у маршрутизатора только `rpc.llm.v1.complete._from.*.>` в группе `llm.v1` |
+| [Вопрос помощнику](contracts/bus.md#вопрос-помощнику) | у канала `rpc.assistant.v1.message._from.с.п` для каждого установленного помощника `п` | у помощника только `rpc.assistant.v1.message._from.*.с` |
+| Реестр инструментов | у помощника с явным `tools.list` в `uses.rpc` адрес `rpc.core.v1.tools.list` | только у ядра |
 | Коннектор модели | у маршрутизатора только адресные вызовы установленных коннекторов | у коннектора только `rpc.llm-provider.v1.м.с` |
 | `provides.events` | `evt.т.с` | — |
 | `uses.events` | `$JS.API.CONSUMER.MSG.NEXT.S.c`, `$JS.API.CONSUMER.INFO.S.c`, `$JS.ACK.S.c.>` | — |

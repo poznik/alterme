@@ -154,6 +154,9 @@ func calledMethods(r RPC, all []Instance) []string {
 // The requester chooses the reply address. Limit replies to caller inboxes
 // instead of letting an incoming message grant arbitrary publish permissions.
 func canCall(caller, provider *Manifest) bool {
+	if caller.callsAssistant() && provider.answersAssistant() {
+		return true
+	}
 	if provider.ID == "ai-router" && provider.providesMethod("llm.v1", "complete") {
 		for _, op := range caller.Uses.AI {
 			if op.SyncLLM() {
@@ -162,6 +165,9 @@ func canCall(caller, provider *Manifest) bool {
 		}
 	}
 	for _, r := range caller.Uses.RPC {
+		if r.Interface == "assistant.v1" || r.Interface == "core.v1" {
+			continue
+		}
 		if r.Interface == "llm.v1" || (r.Interface == "llm-provider.v1" && caller.ID != "ai-router") {
 			continue
 		}
@@ -182,6 +188,45 @@ func canCall(caller, provider *Manifest) bool {
 	return false
 }
 
+func (m *Manifest) callsAssistant() bool {
+	return m.Kind == "channel" && m.usesMethod("assistant.v1", "message")
+}
+
+func (m *Manifest) answersAssistant() bool {
+	return m.Kind == "assistant" && m.providesMethod("assistant.v1", "message")
+}
+
+func (m *Manifest) usesMethod(iface, method string) bool {
+	for _, r := range m.Uses.RPC {
+		if r.Interface == iface && contains(r.Methods, method) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsChannel also covers legacy modules providing channel capabilities.
+func (m *Manifest) IsChannel() bool {
+	return m.providesInterface("channel.v1") || m.callsAssistant()
+}
+
+func (m *Manifest) CanListTools() bool {
+	return m.Kind == "assistant" && m.usesMethod("core.v1", "tools.list")
+}
+
+// ReadTools limits discovery to supported raw methods actually served.
+func (m *Manifest) ReadTools() []Tool {
+	var out []Tool
+	if m.ID == "raw" && m.Data.Owner {
+		for _, t := range m.Provides.Tools {
+			if t.Kind == "read" && (t.Name == "records.search" || t.Name == "records.thread") && m.providesMethod("raw.v1", t.Name) {
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
 func (m *Manifest) mayCallRaw(method string) bool {
 	if collectorMethod(method) {
 		return m.Kind == "collector"
@@ -190,7 +235,7 @@ func (m *Manifest) mayCallRaw(method string) bool {
 }
 
 // Rights are the bus permissions of self among all installed instances (self
-// included). Only the raw provider subscribes across collector identities.
+// included). For sender-bound calls only the provider subscribes across identities.
 // See docs/core-instances.md, "Учётка модуля".
 func Rights(self Instance, all []Instance) Permissions {
 	s, m := self.Name, self.Manifest
@@ -213,6 +258,9 @@ func Rights(self Instance, all []Instance) Permissions {
 		"sys." + s + ".>":    true,
 	}
 	for _, r := range m.Provides.RPC {
+		if r.Interface == "core.v1" || r.Interface == "assistant.v1" {
+			continue
+		}
 		name, ver := splitInterface(r.Interface)
 		for _, method := range r.Methods {
 			base := rpcSubject(r.Interface, method)
@@ -238,12 +286,28 @@ func Rights(self Instance, all []Instance) Permissions {
 			}
 		}
 	}
+	if m.answersAssistant() {
+		sub["rpc.assistant.v1.message._from.*."+s] = true
+	}
+	if m.CanListTools() {
+		pub["rpc.core.v1.tools.list"] = true
+	}
+	if m.callsAssistant() {
+		for _, p := range all {
+			if p.Manifest.answersAssistant() {
+				pub["rpc.assistant.v1.message._from."+s+"."+p.Name] = true
+			}
+		}
+	}
 	for _, op := range m.Uses.AI {
 		if op.SyncLLM() {
 			pub["rpc.llm.v1.complete._from."+s+"."+op.Op] = true
 		}
 	}
 	for _, r := range m.Uses.RPC {
+		if r.Interface == "core.v1" || r.Interface == "assistant.v1" {
+			continue
+		}
 		if r.Interface == "llm.v1" || (r.Interface == "llm-provider.v1" && m.ID != "ai-router") {
 			continue
 		}
@@ -312,7 +376,7 @@ func Rights(self Instance, all []Instance) Permissions {
 	case "service":
 		pub["rpc.gate.v1.pass.service"] = true
 	}
-	if m.providesInterface("channel.v1") {
+	if m.IsChannel() {
 		pub["rpc.gate.v1.places.list"] = true
 	}
 	return Permissions{Publish: sortedKeys(pub), Subscribe: sortedKeys(sub)}
@@ -424,6 +488,9 @@ func Consent(m *Manifest) []Line {
 			methods = strings.Join(r.Methods, ", ")
 		}
 		add("uses.rpc", "Зовёт %s: %s", r.Interface, methods)
+		if r.Interface == "assistant.v1" && m.callsAssistant() {
+			add("data", "Получает у вахтёра места канала и передаёт сообщения выбранному помощнику")
+		}
 	}
 	for _, t := range m.Uses.Events {
 		add("uses.events", "Получает события %s", t)

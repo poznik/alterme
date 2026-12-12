@@ -1,0 +1,37 @@
+manifest: 1
+id: assistant
+version: 1.0.0
+name: Помощник по почте
+summary: Находит в доступных письмах цитаты по вопросу и даёт ссылки на источники.
+kind: assistant
+license: Apache-2.0
+image: 127.0.0.1:5000/alterme-assistant
+instances: many
+provides:
+  rpc:
+    - interface: assistant.v1
+      methods: [message]
+  events: [audit.tool.v1]
+uses:
+  ai:
+    - {op: assistant.chat, kind: llm, mode: sync, needs: [tools]}
+  rpc:
+    - interface: core.v1
+      methods: [tools.list]
+    - interface: raw.v1
+      methods: [records.search, records.thread, records.get]
+data: {access: pass}
+storage: {volume: true}
+backup: [volume]
+config:
+  type: object
+  additionalProperties: false
+  properties:
+    tools:
+      type: array
+      title: Разрешённые инструменты чтения почты
+      uniqueItems: true
+      default: [records.search, records.thread]
+      items:
+        type: string
+        enum: [records.search, records.thread]

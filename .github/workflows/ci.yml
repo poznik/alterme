@@ -42,7 +42,7 @@ jobs:
           {
             echo "core=$(match "$ci|^core/(cmd|internal)/|^core/go\.(mod|sum)$")"
             echo "web=$(match "$ci|^core/web/")"
-            echo "sdk=$(match "$ci|^sdk/|^contracts/|^modules/|^tools/acceptance/llm-fake/|^tools/test-(nats|demo|module)\.sh$|^core/internal/system/images\.go$")"
+            echo "sdk=$(match "$ci|^sdk/|^contracts/|^modules/|^tools/acceptance/(llm-fake/|chat_data\.py$)|^tools/test-(nats|demo|module)\.sh$|^core/internal/system/images\.go$")"
             echo "image=$(match "$ci|^core/|^sdk/python/src/|^contracts/|^modules/|^tools/(smoke-core|acceptance|dev-up|dev-down|dev-restore)\.sh$|^tools/catalog\.py$|^tools/acceptance/")"
           } | tee -a "$GITHUB_OUTPUT"
 
@@ -126,6 +126,11 @@ jobs:
         run: |
           sh tools/test-module.sh ai-router
           sh tools/test-module.sh llm-deepseek
+      - name: Conversations (offline Bot API, model, Postgres and NATS)
+        working-directory: .
+        run: |
+          sh tools/test-module.sh channel-telegram
+          sh tools/test-module.sh assistant
       - name: NATS log on failure
         if: failure()
         run: docker logs alterme-test-nats || true
