@@ -76,6 +76,22 @@ def event_subject(event_type: str, instance: str) -> str:
     return f"evt.{event_type}.{instance}"
 
 
+def _collector_rpc(interface: str, method: str) -> bool:
+    return interface == "raw.v1" and method in ("sources.check", "receipts.get")
+
+
+def _check_collector_body(method: str, body: Any, *, response: bool = False) -> None:
+    # These schemas are mandatory. Never echo values from validation errors.
+    direction = "response" if response else "request"
+    validator = schemas.find([], "raw", "v1", f"{method}.{direction}")
+    if validator is None:
+        raise Internal("missing collector schema")
+    if not validator.is_valid(body):
+        if response:
+            raise Internal("invalid collector response")
+        raise BadRequest()
+
+
 @dataclass
 class Request:
     """A request being handled."""
@@ -167,6 +183,7 @@ class Module:
         self._js: JetStreamContext | None = None
         self._instance: Instance | None = None
         self._manifest: Manifest | None = None
+        self._source_checks: dict[str, object] = {}
         self._running: _Running | None = None
         self._stopping = asyncio.Event()
         self._config_lock = asyncio.Lock()
@@ -299,6 +316,7 @@ class Module:
         """Connect and serve. ``run()`` calls it; tests call it directly."""
         inst = instance_files.load(run)
         self._instance = inst
+        self._source_checks.clear()
         for log_handler in logging.getLogger().handlers:
             if isinstance(log_handler.formatter, json_log.JsonFormatter):
                 log_handler.formatter.instance = inst.name
@@ -331,6 +349,11 @@ class Module:
             name, version = split_interface(rpc.interface)
             base = f"rpc.{name}.{version}.{rpc.method}"
             cb = self._request_cb(rpc)
+            if _collector_rpc(rpc.interface, rpc.method):
+                running.subs.append(
+                    await self.nc.subscribe(f"{base}._from.*", queue=rpc.interface, cb=cb)
+                )
+                continue
             running.subs.append(await self.nc.subscribe(base, queue=rpc.interface, cb=cb))
             running.subs.append(await self.nc.subscribe(f"{base}.{inst.name}", cb=cb))
         sys_base = f"sys.{inst.name}"
@@ -426,6 +449,12 @@ class Module:
                     raise BadRequest(f"type {env.type} on the address of {expected_type}")
                 if not msg.reply.startswith(f"_INBOX.{env.instance}."):
                     raise BadRequest("ce-source does not match the reply address")
+                collector = _collector_rpc(rpc.interface, rpc.method)
+                if collector:
+                    if msg.subject != f"rpc.{rpc.interface}.{rpc.method}._from.{env.instance}":
+                        raise BadRequest("ce-source does not match the collector address")
+                    if env.pass_token is not None:
+                        raise BadRequest("collector requests do not accept a pass")
                 pass_ = None
                 if env.pass_token is not None:
                     if not headers.get(envelope.SIGNATURE):
@@ -435,17 +464,24 @@ class Module:
                         raise Denied("this pass cannot be used for RPC")
                     proof.verify_request(pass_.confirmation_key, msg.subject, headers, msg.data)
                 body = envelope.decode_body(msg.data)
-                validator = schemas.find(self._schema_roots, name, version, f"{rpc.method}.request")
-                if validator is not None:
-                    found = schemas.errors(validator, body)
-                    if found:
-                        raise BadRequest(details={"errors": found})
+                if collector:
+                    _check_collector_body(rpc.method, body)
+                else:
+                    validator = schemas.find(
+                        self._schema_roots, name, version, f"{rpc.method}.request"
+                    )
+                    if validator is not None:
+                        found = schemas.errors(validator, body)
+                        if found:
+                            raise BadRequest(details={"errors": found})
                 if rpc.needs_pass and pass_ is None:
                     raise Denied("no pass")
                 addressed = msg.subject == f"rpc.{name}.{version}.{rpc.method}.{self.instance.name}"
                 result = await rpc.fn(
                     Request(rpc.interface, rpc.method, body, env, pass_=pass_, addressed=addressed)
                 )
+                if collector:
+                    _check_collector_body(rpc.method, result, response=True)
                 await self._reply(msg, result)
             except EnvelopeError as exc:
                 status = "bad_request"
@@ -507,7 +543,18 @@ class Module:
         timeout: float,
     ) -> Any:
         name, version = split_interface(interface)
-        subject = f"rpc.{name}.{version}.{method}" + (f".{instance}" if instance else "")
+        subject = f"rpc.{name}.{version}.{method}"
+        collector = _collector_rpc(interface, method)
+        if collector:
+            if instance is not None or pass_ is not None:
+                raise BadRequest("collector requests do not accept an instance or a pass")
+            _check_collector_body(method, body)
+            subject += f"._from.{self.instance.name}"
+        else:
+            if interface == "raw.v1" and self._manifest and self._manifest.access == "none":
+                raise PermissionError("reading raw data requires data access")
+            if instance:
+                subject += f".{instance}"
         token = pass_.token if isinstance(pass_, (Pass, IssuedPass)) else pass_
         headers = envelope.build(
             instance=self.instance.name,
@@ -533,6 +580,8 @@ class Module:
         except EnvelopeError as exc:
             raise Internal("reply body is not JSON") from exc
         if status == "ok":
+            if collector:
+                _check_collector_body(method, result, response=True)
             return result
         raise from_reply(status, result, reply_headers.get("retry-after"))
 
@@ -635,9 +684,13 @@ class Module:
             if msg.subject.rsplit(".", 1)[-1] != env.instance:
                 raise EnvelopeError("ce-source does not match the address")
             body = envelope.decode_body(msg.data)
-            area, event, version = schemas.split_versioned(handler.type)
-            validator = schemas.find(self._schema_roots, area, version, event)
-            if validator is not None and schemas.errors(validator, body):
+            if handler.type == "raw.record.v1":
+                valid = schemas.valid_record(body)
+            else:
+                area, event, version = schemas.split_versioned(handler.type)
+                validator = schemas.find(self._schema_roots, area, version, event)
+                valid = validator is None or validator.is_valid(body)
+            if not valid:
                 await self._dead_letter(msg, handler, "schema", "SchemaError", deliveries)
                 return
         except EnvelopeError:

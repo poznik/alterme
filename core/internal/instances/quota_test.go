@@ -32,11 +32,11 @@ func TestJetStreamPlan(t *testing.T) {
 	if err := plan.check(busUsage{limit: 4672 << 20}); err != nil {
 		t.Fatalf("exact fit: %v", err)
 	}
-	receiver, _ := testManifest(t, "many", "uses:\n  events: [raw.record.v1, demo.created.v1]\n")
+	receiver, _ := testManifest(t, "many", "uses:\n  events: [raw.record.v2, demo.created.v1]\n")
 	if err := plan.include("reader", receiver); err != nil {
 		t.Fatal(err)
 	}
-	if len(plan) != 20 || plan["RAW_RECORD_V1"].bytes != 1<<30 {
+	if len(plan) != 20 || plan["RAW_RECORD_V2"].bytes != 1<<30 {
 		t.Fatalf("subscriber without inbox = %v", plan)
 	}
 }

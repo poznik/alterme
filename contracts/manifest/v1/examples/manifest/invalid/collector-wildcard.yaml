@@ -1,0 +1,12 @@
+manifest: 1
+id: mail
+version: 1.0.0
+name: Почта
+summary: Запрашивает все методы сырья.
+kind: collector
+license: Apache-2.0
+image: ghcr.io/example/mail
+instances: many
+data: {access: none}
+uses:
+  rpc: [{interface: raw.v1}]

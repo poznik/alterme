@@ -1,0 +1,12 @@
+manifest: 1
+id: reader
+version: 1.0.0
+name: Обработчик
+summary: Подписывается на сообщения с содержимым писем.
+kind: processing
+license: Apache-2.0
+image: ghcr.io/example/reader
+instances: one
+data: {access: none}
+uses:
+  events: [raw.record.v1]

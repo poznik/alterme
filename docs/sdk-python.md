@@ -210,6 +210,62 @@ SDK сам создаст новый идентификатор.
 **Идемпотентность** — дело модуля: `evt.id` — ключ, уникальный индекс в своей базе или
 проверка по внешним id. SDK отсекает только повторную публикацию через `Nats-Msg-Id`.
 
+## Сборщик сообщений
+
+В [манифесте](contracts/manifest.md) сборщик объявляет `kind: collector`,
+`data.access: none`, событие `raw.record.v1` и два метода `raw.v1` в
+`uses.rpc` — `sources.check` и `receipts.get`. Оба вызываются без адресата и
+пропуска. [Адрес отправителя](contracts/bus.md#запросы-сборщика) определяет SDK.
+
+В примере `source` читает письмо, `cursor` хранит попытку до её завершения.
+Оба объекта реализует конкретный сборщик. `remember_attempt` сохраняет новый
+ULID до публикации. При восстановлении сначала проверяем уже сохранённую попытку.
+
+```python
+from alterme import ulid
+from alterme.ingest import Message, check_source, get_receipt, publish_message
+
+
+async def collect(app, source, cursor):
+    rule = await check_source(app, source.key, "folder", title=source.title)
+    if rule.mode != "read":
+        return
+
+    async def load():
+        mail = await source.fetch()
+        rule.require_read(app)
+        ref = await app.files.put("in-raw", mail.file, content_type="text/plain")
+        return Message(mail.at, {"text": mail.text}, (ref,))
+
+    attempt = ulid.new()
+    await cursor.remember_attempt(source.key, source.uid, attempt)
+    await publish_message(
+        app, rule, event_id=attempt, external_id=source.uid,
+        external_version=source.version, load=load,
+    )
+    receipt = await get_receipt(app, attempt)
+    if receipt.stored:
+        await cursor.advance(attempt)
+    return receipt
+```
+
+`publish_message` вызывает `load` только при действующем разрешении и ещё раз
+проверяет его перед публикацией. Срок в 1–60 секунд включает время запроса.
+Новая проверка того же источника отменяет предыдущую, даже если завершилась
+ошибкой. При `PermissionError` нужно остановить сбор и заново получить правило.
+
+Если ответ потерялся, повторяем `get_receipt(app, attempt)`. При `missing`
+поле `receipt.missing` содержит индексы вложений с нуля. Для новых ссылок
+нужна новая попытка с прежним ключом версии. Если исходного файла уже нет,
+сборщик сообщает о потере и сохраняет незавершённую попытку. Полный порядок
+действий описан в [контракте приёма](contracts/raw.md#поток-записи).
+
+Получатель выбирает правило по паре `(event.source, event.body["source_key"])`
+и перед фиксацией вызывает `accepts_record` с текущими режимом, ревизией и
+сферой. Функции `version_key` и `content_hash` отличают повтор от изменения
+под тем же ключом. Уникальность ключа, сохранение файлов и атомарную запись
+квитанции обеспечивает хранилище.
+
 ## Файлы
 
 Модулю, который получает файлы, нужен `storage.inbox: true` в манифесте.
@@ -218,9 +274,10 @@ SDK сам создаст новый идентификатор.
 
 ```python
 ref = await app.files.put("in-raw", path_or_bytes, content_type="audio/ogg")
-await app.publish("raw.record.v1", {..., "attachments": [ref]}, spheres=["family"])
+attachment = ref.to_json()
 
-# у получателя
+# Receiver
+ref = FileRef.from_json(attachment)
 await app.files.save(ref, Path("/data/attachments") / ref.key)
 ```
 
@@ -397,7 +454,7 @@ class TestNotesCanaries(PassCanaries):
 | Что | Адреса |
 |---|---|
 | ответы на свои запросы | подписка `_INBOX.<экземпляр>.>` (а не `_INBOX.>`: иначе модуль читал бы чужие ответы) |
-| отвечать на запросы | подписка на свои `rpc.…`, `allow_responses` |
+| отвечать на запросы | подписка на свои `rpc.…`, публикация в [ящик ответов вызывающего](core-instances.md#учётка-модуля) |
 | события | публикация `evt.<область>.<событие>.v<N>.<экземпляр>`; `$JS.API.STREAM.NAMES` — найти поток по адресу; `$JS.API.CONSUMER.MSG.NEXT.<поток>.<потребитель>`, `$JS.ACK.<поток>.<потребитель>.>` и `$JS.API.CONSUMER.INFO.<поток>.<потребитель>` — по каждому своему потребителю |
 | мёртвые письма | публикация `evt.sys.dead-letter.v1.<экземпляр>` |
 | служебное | публикация и подписка `sys.<экземпляр>.>` |

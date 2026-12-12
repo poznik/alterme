@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/poznik/alterme/main/contracts/raw/v1/sources.check.response.schema.json",
+  "type": "object",
+  "required": ["mode", "revision", "ttl_seconds"],
+  "properties": {
+    "mode": {"enum": ["pending", "skip", "read"]},
+    "revision": {"type": "integer", "minimum": 1},
+    "ttl_seconds": {"type": "integer", "minimum": 1, "maximum": 60},
+    "sphere": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"}
+  },
+  "additionalProperties": false,
+  "if": {
+    "properties": {"mode": {"const": "read"}}
+  },
+  "then": {"required": ["sphere"]},
+  "else": {
+    "properties": {"sphere": false}
+  }
+}

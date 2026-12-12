@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/poznik/alterme/main/contracts/raw/v1/receipts.get.request.schema.json",
+  "type": "object",
+  "required": ["event_id"],
+  "properties": {"event_id": {"type": "string", "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"}},
+  "additionalProperties": false
+}

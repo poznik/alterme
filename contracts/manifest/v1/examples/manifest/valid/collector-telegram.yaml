@@ -16,7 +16,7 @@ provides:
 uses:
   rpc:
     - interface: raw.v1
-      methods: [sources.check]
+      methods: [sources.check, receipts.get]
   events: []
   ai:
     - op: collector.voice
