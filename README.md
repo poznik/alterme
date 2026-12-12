@@ -16,9 +16,11 @@
 Приёмка проверяет восстановление блокнота с данными при пустом кеше образов
 модулей в Docker.
 
-Идёт [этап 1](docs/plan-stage1.md). В тестовом каталоге уже есть
-[«Сырьё»](docs/contracts/raw.md) для приёма писем, настройки источников и поиска
-и [сборщик IMAP](docs/contracts/imap.md). Первые шесть модулей позволят задать
+Идёт [этап 1](docs/plan-stage1.md). В тестовом каталоге есть
+[сборщик IMAP](docs/contracts/imap.md), [«Сырьё»](docs/contracts/raw.md)
+для приёма писем, настройки источников и поиска,
+[маршрутизатор ИИ и коннектор DeepSeek](docs/contracts/llm.md#настройка-в-ядре).
+Первые шесть модулей позволят задать
 боту вопрос по почте и получить ответ со ссылкой на письмо. В семейной группе
 помощник учитывает права всех участников. Календарь, задачи и утренняя сводка
 войдут в следующее расширение.
@@ -38,6 +40,8 @@
 | `modules/demo/` | пробный блокнот, три версии | после `tools/test-nats.sh up` выполнить `sh tools/test-demo.sh` |
 | `modules/raw/` | [сырьё](docs/contracts/raw.md), правила источников, поиск и вложения | после `tools/test-nats.sh up` выполнить `sh tools/test-module.sh raw` |
 | `modules/collector-imap/` | [почта](docs/contracts/imap.md), два тестовых ящика GreenMail | после `tools/test-nats.sh up` выполнить `sh tools/test-module.sh collector-imap` |
+| `modules/ai-router/` | [маршруты ИИ](docs/contracts/llm.md), сферы и лимиты | после `tools/test-nats.sh up` выполнить `sh tools/test-module.sh ai-router` |
+| `modules/llm-deepseek/` | коннектор DeepSeek с имитацией HTTP | после `tools/test-nats.sh up` выполнить `sh tools/test-module.sh llm-deepseek` |
 
 Образ ядра: `docker build core`. CI на PR собирает его под amd64 и гоняет дым, в
 `main` — ещё и под arm64 и публикует, только если дым прошёл. Проверка образа —

@@ -173,7 +173,7 @@ export function CatalogInstall() {
       .then((ver) => {
         setData(ver);
         setName(ver.defaultName);
-        setConfig(defaultConfigFromSchema(ver.configSchema));
+        setConfig(id === "ai-router" ? { providers: [], routes: [] } : defaultConfigFromSchema(ver.configSchema));
         setSecrets({});
         setServiceSpheres([]);
         setLoadErr(null);
@@ -263,14 +263,21 @@ export function CatalogInstall() {
           <Field label="Имя экземпляра" value={name} onChange={setName} required disabled={submitting} />
           <p className="note">Латиница в нижнем регистре, цифры и одиночные дефисы, до 24 знаков.</p>
 
-          <SchemaForm
-            schema={data.configSchema}
-            value={config}
-            onChange={setConfig}
-            fieldErrors={fieldErrors}
-            disabled={submitting}
-            onJsonValidChange={setJsonValid}
-          />
+          {id === "ai-router" ? (
+            <p className="note">
+              Передача данных изначально запрещена. После установки выберите провайдеров и разрешённые сферы
+              в разделе «Маршруты ИИ» на странице экземпляра.
+            </p>
+          ) : (
+            <SchemaForm
+              schema={data.configSchema}
+              value={config}
+              onChange={setConfig}
+              fieldErrors={fieldErrors}
+              disabled={submitting}
+              onJsonValidChange={setJsonValid}
+            />
+          )}
 
           {data.spheres && (
             <div className="field">

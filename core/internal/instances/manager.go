@@ -177,6 +177,7 @@ type SecretState struct {
 // Detail is the full state of one instance in GET /api/instances/{name}.
 type Detail struct {
 	Summary
+	AIRegistry     *AIRegistry       `json:"ai_registry,omitempty"`
 	DataAccess     string            `json:"data_access"`
 	ServiceSpheres []string          `json:"service_spheres,omitempty"`
 	Places         []PlaceUsage      `json:"places,omitempty"`
@@ -829,7 +830,7 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (Summary, err
 		}
 	}
 
-	cleanCfg, err := ValidateConfig(mod.Config, req.Config)
+	cleanCfg, err := validateModuleConfig(mod, req.Config)
 	if err != nil {
 		return Summary{}, err
 	}
@@ -1181,8 +1182,23 @@ func (m *Manager) Get(ctx context.Context, name string) (Detail, error) {
 	if pl, gerr := m.getGateInstanceUsage(ctx, name); gerr == nil {
 		places = pl
 	}
+	var registry *AIRegistry
+	if man.ID == "ai-router" {
+		rows, err := m.store.Instances(ctx)
+		if err != nil {
+			return Detail{}, err
+		}
+		registry, err = aiRegistry(rows)
+		if err != nil {
+			return Detail{}, err
+		}
+		spheres, err := m.GateSpheres(ctx)
+		registry.Spheres = spheres
+		registry.SpheresUnavailable = err != nil
+	}
 	return Detail{
 		Summary:        sum,
+		AIRegistry:     registry,
 		DataAccess:     man.Data.Access,
 		ServiceSpheres: serviceSpheres,
 		Places:         places,
@@ -1309,7 +1325,7 @@ func (m *Manager) UpdateConfig(ctx context.Context, name string, raw map[string]
 	if err != nil {
 		return false, err
 	}
-	cleanCfg, err := ValidateConfig(man.Config, raw)
+	cleanCfg, err := validateModuleConfig(man, raw)
 	if err != nil {
 		return false, err
 	}

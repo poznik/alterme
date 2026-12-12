@@ -477,6 +477,30 @@ button.link {
   font-weight: 400;
 }
 
+.ai-routes fieldset {
+  min-width: 0;
+  padding-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+
+.ai-routes .row-actions,
+.ai-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0 12px;
+}
+
+.ai-fields .field {
+  flex: 1 1 210px;
+  min-width: 0;
+}
+
+.ai-fields button {
+  align-self: center;
+  margin-bottom: 8px;
+}
+
 .field-err {
   font-size: 13px;
   color: var(--bad);

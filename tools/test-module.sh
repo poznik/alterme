@@ -1,9 +1,9 @@
 #!/bin/sh
-# Run a module with a disposable Postgres. Start tools/test-nats.sh up first.
+# Start tools/test-nats.sh up first. Only storage tests need Postgres.
 set -eu
 case "${1:-}" in
-  demo|raw|collector-imap) module=$1 ;;
-  *) echo "usage: $0 demo|raw|collector-imap" >&2; exit 2 ;;
+  demo|raw|collector-imap|ai-router|llm-deepseek) module=$1 ;;
+  *) echo "usage: $0 demo|raw|collector-imap|ai-router|llm-deepseek" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/.."
 if [ -z "${UV_PROJECT_ENVIRONMENT:-}" ] && grep -qi microsoft /proc/version 2>/dev/null; then
@@ -15,6 +15,17 @@ fi
   uv run --project ../../sdk/python --locked ruff check --config ../../sdk/python/pyproject.toml .
   uv run --project ../../sdk/python --locked ruff format --check --config ../../sdk/python/pyproject.toml .
 )
+
+export ALTERME_REQUIRE_NATS=1
+case "$module" in
+  ai-router|llm-deepseek)
+    if [ "$module" = ai-router ]; then
+      uv run --project sdk/python --locked ruff check --config sdk/python/pyproject.toml tools/acceptance/llm-fake/
+      uv run --project sdk/python --locked ruff format --check --config sdk/python/pyproject.toml tools/acceptance/llm-fake/
+    fi
+    exec uv run --project sdk/python --locked --with 'aiohttp>=3.12,<4' python -m pytest -q "modules/$module"/tests
+    ;;
+esac
 
 image=$(awk '
   /PostgresImage = Image\{/ { inside = 1 }
@@ -63,7 +74,6 @@ if [ "$module" = collector-imap ]; then
   export ALTERME_TEST_IMAP_PORT="${mail_port##*:}" ALTERME_TEST_IMAP_PASSWORD="$secret"
   export ALTERME_TEST_IMAP_CA="$tls/ca.pem"
 fi
-export ALTERME_REQUIRE_NATS=1
 n=0
 until docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; do
   n=$((n + 1))

@@ -25,6 +25,8 @@ import {
   type UpdateOption,
 } from "../api";
 import { SchemaForm } from "../ui/SchemaForm";
+import { policyError, readPolicy } from "../ai";
+import { AIRoutes } from "../ui/AIRoutes";
 
 const pollMs = 5000;
 const pendingRestoreText = "Ждём подтверждения восстановления от модуля.";
@@ -334,14 +336,19 @@ function ModuleDetailView({ name }: { name: string }) {
     }
   }
 
+  const isRouter = det?.module === "ai-router";
+  const policy = isRouter && configDraft ? readPolicy(configDraft) : null;
+  const policyIssue = policy ? policyError(policy) : null;
+  const routerBlocked = isRouter && (!policy || !det.aiRegistry || !!policyIssue);
+
   async function onSaveConfig(e: FormEvent) {
     e.preventDefault();
-    if (!det || !configDraft || !jsonValid) return;
+    if (!det || !configDraft || !jsonValid || routerBlocked) return;
     setCfgBusy(true);
     setCfgMsg(null);
     setCfgFieldErrs(undefined);
     try {
-      const res = await updateInstanceConfig(det.name, configDraft);
+      const res = await updateInstanceConfig(det.name, policy ?? configDraft);
       setCfgMsg({
         kind: "ok",
         text: res.restarted ? "Настройки сохранены, экземпляр перезапущен." : "Настройки применены без перезапуска.",
@@ -528,24 +535,41 @@ function ModuleDetailView({ name }: { name: string }) {
       )}
 
       {det.configSchema && configDraft && (
-        <section className="card narrow">
-          <h2>Настройки</h2>
+        <section className={isRouter ? "card" : "card narrow"}>
+          <h2>{isRouter ? "Маршруты ИИ" : "Настройки"}</h2>
           <form onSubmit={onSaveConfig}>
-            <SchemaForm
-              schema={det.configSchema}
-              value={configDraft}
-              onChange={setConfigDraft}
-              fieldErrors={cfgFieldErrs}
-              disabled={cfgBusy || det.phase !== "ready"}
-              onJsonValidChange={setJsonValid}
-            />
+            {isRouter ? (
+              policy && det.aiRegistry ? (
+                <AIRoutes
+                  policy={policy}
+                  registry={det.aiRegistry}
+                  disabled={cfgBusy || det.phase !== "ready"}
+                  onChange={(next) => {
+                    setConfigDraft(next);
+                    setCfgMsg(null);
+                  }}
+                />
+              ) : (
+                <p className="error">Не удалось прочитать реестр или настройки маршрутов. Сохранение отключено.</p>
+              )
+            ) : (
+              <SchemaForm
+                schema={det.configSchema}
+                value={configDraft}
+                onChange={setConfigDraft}
+                fieldErrors={cfgFieldErrs}
+                disabled={cfgBusy || det.phase !== "ready"}
+                onJsonValidChange={setJsonValid}
+              />
+            )}
+            {policyIssue && <p className="error" role="alert">{policyIssue}</p>}
             {cfgMsg && (
               <p className={cfgMsg.kind === "ok" ? "ok" : "error"} role="alert">
                 {cfgMsg.text}
               </p>
             )}
-            <button type="submit" className="primary" disabled={cfgBusy || !jsonValid || det.phase !== "ready"}>
-              {cfgBusy ? "Сохраняю…" : "Сохранить настройки"}
+            <button type="submit" className="primary" disabled={cfgBusy || !jsonValid || routerBlocked || det.phase !== "ready"}>
+              {cfgBusy ? "Сохраняю…" : isRouter ? "Сохранить маршруты и разрешения" : "Сохранить настройки"}
             </button>
           </form>
         </section>

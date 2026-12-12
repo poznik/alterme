@@ -108,6 +108,12 @@ type Tool struct {
 type AI struct {
 	Op   string `json:"op"`
 	Kind string `json:"kind"`
+	Mode string `json:"mode,omitempty"`
+}
+
+// SyncLLM identifies operations routed by llm.v1.complete.
+func (a AI) SyncLLM() bool {
+	return a.Kind == "llm" && (a.Mode == "" || a.Mode == "sync")
 }
 
 // Data is the access to user data.

@@ -1,0 +1,14 @@
+manifest: 1
+id: llm-fake
+version: 1.0.0
+name: Тестовая модель
+summary: Имитатор модели для приёмки без доступа в интернет.
+kind: ai
+license: Apache-2.0
+image: 127.0.0.1:5000/alterme-llm-fake
+instances: many
+provides:
+  rpc:
+    - interface: llm-provider.v1
+      methods: [complete]
+data: {access: none}
