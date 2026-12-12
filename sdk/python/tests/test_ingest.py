@@ -96,6 +96,30 @@ async def test_invalid_message_not_published(app):
     app.publish.assert_not_awaited()
 
 
+async def test_tombstone_is_distinct_from_an_empty_message(app):
+    rule = await check_source(app, "inbox", "folder")
+    headers = envelope.build(instance="mail", type="raw.record.v1", spheres=["family"])
+    hashes = []
+    for deleted in (False, True):
+        msg = Message(MESSAGE.at, {"text": ""}, deleted=deleted)
+        await send(app, rule, AsyncMock(return_value=msg))
+        record = app.publish.await_args.args[1]
+        assert ("deleted" in record) == deleted
+        assert record.get("deleted", False) is deleted
+        assert record["body"] == {"text": ""} and record["attachments"] == []
+        hashes.append(content_hash(Event("raw.record.v1", record, envelope.parse(headers), 1)))
+    assert hashes[0] == "312eefbc18df29b0cf04a8c6350ba37066650a6e31e8f303361fe94015565f2a"
+    assert hashes[1] != hashes[0]
+
+
+async def test_tombstone_cannot_publish_content(app):
+    rule = await check_source(app, "inbox", "folder")
+    for body in (MESSAGE.body, {"text": "", "subject": "Hello"}):
+        with pytest.raises(ValueError, match=r"invalid raw\.record"):
+            await send(app, rule, AsyncMock(return_value=Message(MESSAGE.at, body, deleted=True)))
+    app.publish.assert_not_awaited()
+
+
 def test_current_rule_must_cover_the_whole_record():
     rule = {"mode": "read", "revision": 7, "sphere": "family"}
     for scopes in ([], ["family"], ["work"], ["family", "work"]):

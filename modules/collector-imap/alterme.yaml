@@ -1,0 +1,58 @@
+manifest: 1
+id: collector-imap
+version: 1.0.0
+name: Почта IMAP
+summary: Получает письма и вложения одного ящика только из разрешённых папок.
+kind: collector
+license: Apache-2.0
+image: 127.0.0.1:5000/alterme-collector-imap
+instances: many
+provides:
+  events: [raw.record.v1]
+uses:
+  rpc:
+    - interface: raw.v1
+      methods: [sources.check, receipts.get]
+data: {access: none}
+storage: {volume: true}
+backup: [volume]
+network:
+  internet: ["*"]
+config:
+  type: object
+  additionalProperties: false
+  required: [host]
+  properties:
+    host:
+      type: string
+      title: Сервер IMAP с TLS
+      minLength: 1
+      maxLength: 253
+      pattern: '^[a-zA-Z0-9][a-zA-Z0-9.-]*$'
+    port:
+      type: integer
+      title: Порт
+      minimum: 1
+      maximum: 65535
+      default: 993
+    raw_instance:
+      type: string
+      title: Имя экземпляра сырья
+      default: raw
+      maxLength: 24
+      pattern: '^[a-z][a-z0-9]*(-[a-z0-9]+)*$'
+    poll_seconds:
+      type: integer
+      title: Интервал опроса в секундах
+      default: 60
+      minimum: 10
+      maximum: 3600
+    max_message_mib:
+      type: integer
+      title: Предельный размер письма в МиБ
+      default: 12
+      minimum: 1
+      maximum: 16
+secrets:
+  - {key: login, title: Логин IMAP}
+  - {key: password, title: Пароль приложения}

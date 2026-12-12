@@ -302,17 +302,22 @@ class Store:
         )
         if existing and existing["content_hash"] != digest:
             return {"status": "conflict"}
+        if not existing:
+            previous = await _one(
+                conn,
+                """SELECT id, version, deleted FROM records
+                   WHERE source_id = %s AND external_id = %s
+                   ORDER BY version DESC LIMIT 1""",
+                key[:2],
+            )
+            # A restored snapshot may receive a tombstone before the original.
+            if previous and previous["deleted"] and not body.get("deleted"):
+                return {"status": "conflict"}
         if missing:
             return {"status": "missing", "missing": missing}
         if refs:
             await asyncio.to_thread(_install, staging, self.attachments)
         if not existing:
-            previous = await _one(
-                conn,
-                """SELECT id, version FROM records WHERE source_id = %s AND external_id = %s
-                   ORDER BY version DESC LIMIT 1""",
-                key[:2],
-            )
             record_id = previous["id"] if previous else ulid.new()
             version = previous["version"] + 1 if previous else 1
             metadata = [
@@ -322,8 +327,8 @@ class Store:
             await conn.execute("LOCK TABLE records IN SHARE ROW EXCLUSIVE MODE")
             await conn.execute(
                 """INSERT INTO records (source_id, external_id, external_version, id, version,
-                       at, body, attachments, content_hash, revision, sphere)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                       at, body, attachments, content_hash, revision, sphere, deleted)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 (
                     *key,
                     record_id,
@@ -334,6 +339,7 @@ class Store:
                     digest,
                     source["revision"],
                     source["sphere"],
+                    body.get("deleted", False),
                 ),
             )
             await _notify(

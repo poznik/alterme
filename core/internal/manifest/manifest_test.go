@@ -363,6 +363,26 @@ func TestConsent(t *testing.T) {
 	}
 }
 
+func TestConfigurableMailHostConsent(t *testing.T) {
+	open := mustYAML(t, "mail", "network: {internet: ['*']}\n")
+	restricted := mustYAML(t, "mail", "network: {internet: [imap.example.com]}\n")
+	if !DiffRights(restricted, open).NeedsConsent() {
+		t.Fatal("a configurable host must require fresh consent")
+	}
+	found := false
+	for _, line := range Consent(open) {
+		if strings.Contains(line.Text, "без ограничения адресов") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("unrestricted network access missing from consent")
+	}
+	if _, err := ParseYAML(demoYAML("network: {internet: ['*', imap.example.com]}\n")); err == nil {
+		t.Fatal("cannot mix unrestricted access and a domain list")
+	}
+}
+
 func TestInstanceNames(t *testing.T) {
 	for name, ok := range map[string]bool{
 		"demo": true, "demo-2": true, "a": true, "core": false, "sys": false, "gate": false, "Demo": false,

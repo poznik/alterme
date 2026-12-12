@@ -35,6 +35,40 @@ def message(source, *, version="1", text="Hello", refs=(), spheres=None):
     return Event("raw.record.v1", body, envelope.parse(headers), 1)
 
 
+@pytest.mark.parametrize("original_first", [False, True])
+async def test_tombstone_survives_replay_and_snapshot_reordering(store, original_first):
+    source = await allow(store)
+    if original_first:
+        await store.ingest(message(source), None)
+    for day in ("03", "04"):
+        tombstone = message(source, version="deleted", text="")
+        tombstone.body["deleted"] = True
+        tombstone.body["at"] = f"2026-01-{day}T03:04:05Z"
+        await store.ingest(tombstone, None)
+        assert await store.get_receipt("mail", tombstone.id) == {"status": "stored"}
+    replay = message(source)
+    await store.ingest(replay, None)
+    assert await store.get_receipt("mail", replay.id) == {
+        "status": "stored" if original_first else "conflict"
+    }
+    async with await store.connect() as conn:
+        rows = await (await conn.execute("SELECT deleted, at FROM records ORDER BY seq")).fetchall()
+    assert [r["deleted"] for r in rows] == ([False, True] if original_first else [True])
+    assert rows[-1]["at"].day == 3
+
+
+async def test_migration_preserves_existing_messages(store):
+    source = await allow(store)
+    await store.ingest(message(source), None)
+    async with await store.connect() as conn:
+        await conn.execute("ALTER TABLE records DROP COLUMN deleted")
+    await store.migrate()
+    await store.migrate()
+    async with await store.connect() as conn:
+        row = await (await conn.execute("SELECT deleted, body FROM records")).fetchone()
+    assert row == {"deleted": False, "body": {"text": "Hello"}}
+
+
 async def test_rules_and_confirmations(store):
     with pytest.raises(BadRequest):
         await store.check_source("mail", dict(FOLDER, collector="other"))

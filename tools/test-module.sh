@@ -1,7 +1,10 @@
 #!/bin/sh
-# Run a data owner in a disposable database. Start tools/test-nats.sh up first.
+# Run a module with a disposable Postgres. Start tools/test-nats.sh up first.
 set -eu
-case "${1:-}" in demo|raw) module=$1 ;; *) echo "usage: $0 demo|raw" >&2; exit 2 ;; esac
+case "${1:-}" in
+  demo|raw|collector-imap) module=$1 ;;
+  *) echo "usage: $0 demo|raw|collector-imap" >&2; exit 2 ;;
+esac
 cd "$(dirname "$0")/.."
 if [ -z "${UV_PROJECT_ENVIRONMENT:-}" ] && grep -qi microsoft /proc/version 2>/dev/null; then
   export UV_PROJECT_ENVIRONMENT="$HOME/.venvs/alterme-sdk"
@@ -25,13 +28,41 @@ esac
 
 password=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
 pg=$(docker run --rm -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD="$password" "$image")
-trap 'docker rm -f "$pg" >/dev/null 2>&1 || true' EXIT
+mail=
+tls=
+cleanup() {
+  docker rm -f "$pg" >/dev/null 2>&1 || true
+  if [ -n "$mail" ]; then docker rm -f "$mail" >/dev/null 2>&1 || true; fi
+  if [ -n "$tls" ]; then rm -rf "$tls"; fi
+}
+trap cleanup EXIT
 port=$(docker port "$pg" 5432/tcp)
 dsn="postgresql://postgres:$password@$port/postgres"
 case "$module" in
   demo) export ALTERME_DEMO_TEST_DSN="$dsn" ;;
-  raw) export ALTERME_RAW_TEST_DSN="$dsn" ;;
+  raw|collector-imap) export ALTERME_RAW_TEST_DSN="$dsn" ;;
 esac
+if [ "$module" = collector-imap ]; then
+  # A private one-day certificate exercises the normal verified IMAPS connection.
+  tls=$(mktemp -d)
+  secret=$(openssl rand -hex 18)
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' \
+    -addext 'subjectAltName=IP:127.0.0.1,DNS:localhost' \
+    -keyout "$tls/key.pem" -out "$tls/ca.pem" 2>/dev/null
+  openssl pkcs12 -export -in "$tls/ca.pem" -inkey "$tls/key.pem" \
+    -out "$tls/mail.p12" -passout "pass:$secret"
+  chmod 644 "$tls/mail.p12"
+  opts="-Dgreenmail.setup.test.imaps -Dgreenmail.hostname=0.0.0.0"
+  opts="$opts -Dgreenmail.users=alice:$secret@example.com,bob:$secret@example.com"
+  opts="$opts -Dgreenmail.tls.keystore.file=/tmp/mail.p12 -Dgreenmail.tls.keystore.password=$secret"
+  mail=$(docker create -p 127.0.0.1::3993 -e "GREENMAIL_OPTS=$opts" \
+    greenmail/standalone:2.1.16@sha256:6922187fce3d4947e558f13e19f0902344506361f45aa765f952d42c0b508a3a)
+  docker cp "$tls/mail.p12" "$mail:/tmp/mail.p12"
+  docker start "$mail" >/dev/null
+  mail_port=$(docker port "$mail" 3993/tcp)
+  export ALTERME_TEST_IMAP_PORT="${mail_port##*:}" ALTERME_TEST_IMAP_PASSWORD="$secret"
+  export ALTERME_TEST_IMAP_CA="$tls/ca.pem"
+fi
 export ALTERME_REQUIRE_NATS=1
 n=0
 until docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; do

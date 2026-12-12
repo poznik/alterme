@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS records (
     PRIMARY KEY (id, version),
     UNIQUE (source_id, external_id, external_version)
 );
+ALTER TABLE records ADD COLUMN IF NOT EXISTS deleted boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS records_search ON records USING gin(search_vector);
 CREATE INDEX IF NOT EXISTS records_thread ON records(source_id, (body->>'thread'), at);
 

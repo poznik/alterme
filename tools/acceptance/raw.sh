@@ -1,5 +1,7 @@
 # Sourced by tools/acceptance.sh on an isolated installation.
 echo "Checking raw source settings and owner isolation"
+api /api/catalog/collector-imap/1.0.0 > "$tmpdir/mail-manifest" || fail "IMAP catalog entry"
+grep -q 'без ограничения адресов' "$tmpdir/mail-manifest" || fail "missing IMAP network consent"
 raw_rights=$(api /api/catalog/raw/1.0.0 | python3 -c 'import json,sys; print(json.load(sys.stdin)["rights_sha256"])')
 raw_request=$(printf '{"module":"raw","version":"1.0.0","name":"archive","config":{},"secrets":{},"rights_sha256":"%s"}' "$raw_rights")
 status=$(curl -ks -b "$jar" -o "$tmpdir/raw-install" -w '%{http_code}' \
