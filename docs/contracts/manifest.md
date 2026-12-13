@@ -156,6 +156,7 @@ ui:
 | `/run/alterme/instance.json` | `{"instance": "demo", "nats_url": "nats://alterme-nats:4222", "contract": 1}` — имя экземпляра, адрес шины, версия этого контракта |
 | `/run/alterme/nats.creds` | учётка шины с правами из манифеста: одна строка, seed nkey `SU…` |
 | `/run/alterme/config.json` | настройки, проверенные по схеме |
+| `/run/alterme/installation.json` | общие настройки установки: `{"timezone": "Europe/Berlin"}` — пояс IANA (решение 119). Время на шине и в API остаётся в UTC, пояс применяют расписания, тихие часы и текст |
 | `/run/alterme/secrets/<key>` | секреты, по файлу на ключ, только чтение |
 | `/run/alterme/db.json` | подключение к своей базе, если `database: true` |
 | `/run/alterme/proxy.key` | индивидуальный двоичный ключ HMAC из 32 байт для страниц с `ui` |
@@ -183,7 +184,7 @@ HTML в UTF-8. CSP запрещает скрипты, внешние ресур�
    [{"name", "status", "message"}], "message": "…"}`. Нет пульса 90 секунд — ядро
    считает экземпляр упавшим.
 3. **Подхватывать настройки:** `sys.<экземпляр>.config.changed` — запрос; перечитать
-   `config.json` и ответить `{"restart": false}`. Не умеет — ответить
+   `config.json` и `installation.json` и ответить `{"restart": false}`. Не умеет — ответить
    `{"restart": true}`, и ядро перезапустит.
 4. **Останавливаться аккуратно:** по SIGTERM за 30 секунд закончить или вернуть
    в шину начатое.

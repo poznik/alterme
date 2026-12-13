@@ -78,12 +78,20 @@
 | `rpc.gate.v1.pass.issue` | `{place, member}` | `{pass, exp, read, write, acts}` |
 | `rpc.gate.v1.pass.service` | `{}` | `{pass, exp, read, write, acts}` |
 | `rpc.gate.v1.places.list` | `{}` | `{places: [{id, title, channel, address, assistant, read, write, members: [{id, name, accounts}]}]}` |
+| `rpc.gate.v1.pass.press` | `{place, member, executor, act?}` | `{pass, exp}` — [пропуск нажатия](contracts/pass.md#пропуск-нажатия) |
+| `rpc.gate.v1.routes.list` | `{}` | `{places: [{id, channel, read, write, members: [{id, read, write}]}]}` |
 
 - Сферы и действия в ответе повторяют пропуск: помощник по ним отбирает
   инструменты ([инструменты](contracts/tools.md)), не разбирая JWT.
 - `places.list` отдаёт места, где спрашивающий — канал или обслуживающий;
   `read` места — пересечение чтения участников, им канал проверяет
   `ce-alterspheres`; аккаунты — только в этом канале. Канал держит ответ в кеше
+  минуту.
+- `pass.press` (решение 125) — только каналу места (`ce-source` = канал места),
+  участник в месте, `executor` установлен, `act` есть у участника. `read` пуст,
+  `write` — как у пропуска участника в этом месте, срок 60 секунд.
+- `routes.list` (решение 125) — для выдачи: все места без названий, адресов
+  и аккаунтов. Доступ — по `uses.rpc` в манифесте. Выдача держит ответ в кеше
   минуту.
 - Пропуск: `jti` — ULID, `iat` — сейчас, `exp` — `iat` + 300, остальное — по
   [контракту](contracts/pass.md#формат).
