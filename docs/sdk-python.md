@@ -437,7 +437,8 @@ class TestNotesCanaries(PassCanaries):
 `config.json`, вызывает `on_config(new)` и отвечает `{"restart": false}`. Нет
 обработчика, он бросил `RestartRequired` или файл не читается — `{"restart": true}`, и
 ядро перезапускает экземпляр. `app.config` меняется только после успешного
-`on_config`.
+`on_config`. Тот же запрос приходит при смене пояса установки: SDK перечитывает
+`installation.json` и обновляет `app.timezone` (`zoneinfo.ZoneInfo`, решение 119).
 
 **Восстановление.** По `sys.<экземпляр>.restored` SDK вызывает `on_restored`
 без аргументов. Внутри обработчика `app.restore_id` содержит идентификатор
