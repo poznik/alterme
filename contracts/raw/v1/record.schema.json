@@ -13,52 +13,77 @@
     "attachments"
   ],
   "properties": {
-    "source_key": {"type": "string", "minLength": 1},
-    "revision": {"type": "integer", "minimum": 1},
-    "external_id": {"type": "string", "minLength": 1},
-    "external_version": {"type": "string", "minLength": 1},
-    "kind": {"const": "message"},
-    "deleted": {"const": true},
+    "source_key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "external_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "external_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "kind": {
+      "enum": [
+        "message",
+        "event"
+      ]
+    },
+    "deleted": {
+      "const": true
+    },
     "at": {
       "type": "string",
       "format": "date-time",
       "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$"
     },
     "body": {
-      "type": "object",
-      "required": ["text"],
-      "properties": {
-        "text": {"type": "string"},
-        "subject": {"type": "string"},
-        "author": {
-          "type": "object",
-          "properties": {
-            "ref": {"type": "string"},
-            "name": {"type": "string"},
-            "address": {"type": "string"}
-          },
-          "additionalProperties": false
-        },
-        "thread": {"type": "string"},
-        "reply_to": {"type": "string"}
-      },
-      "additionalProperties": false
+      "type": "object"
     },
     "attachments": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["ref"],
+        "required": [
+          "ref"
+        ],
         "properties": {
           "ref": {
             "type": "object",
-            "required": ["bucket", "key", "size", "sha256", "content_type"],
+            "required": [
+              "bucket",
+              "key",
+              "size",
+              "sha256",
+              "content_type"
+            ],
             "properties": {
-              "bucket": {"type": "string", "pattern": "^in-[a-z0-9]+(-[a-z0-9]+)*$"},
-              "key": {"type": "string", "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"},
-              "size": {"type": "integer", "minimum": 0},
-              "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-              "content_type": {"type": "string", "pattern": "^[a-z]+/[a-z0-9.+-]+$"}
+              "bucket": {
+                "type": "string",
+                "pattern": "^in-[a-z0-9]+(-[a-z0-9]+)*$"
+              },
+              "key": {
+                "type": "string",
+                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "content_type": {
+                "type": "string",
+                "pattern": "^[a-z]+/[a-z0-9.+-]+$"
+              }
             },
             "additionalProperties": false
           }
@@ -67,12 +92,232 @@
       }
     }
   },
-  "if": {"required": ["deleted"]},
-  "then": {
-    "properties": {
-      "body": {"const": {"text": ""}},
-      "attachments": {"maxItems": 0}
+  "$defs": {
+    "message": {
+      "type": "object",
+      "required": [
+        "text"
+      ],
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "author": {
+          "type": "object",
+          "properties": {
+            "ref": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "address": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "thread": {
+          "type": "string"
+        },
+        "reply_to": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "event": {
+      "type": "object",
+      "required": [
+        "uid",
+        "title",
+        "text",
+        "start",
+        "end",
+        "all_day",
+        "status"
+      ],
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "recurrence_id": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([+-]([01][0-9]|2[0-3]):[0-5][0-9]|Z))?$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "text": {
+          "type": "string"
+        },
+        "start": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([+-]([01][0-9]|2[0-3]):[0-5][0-9]|Z))?$"
+        },
+        "end": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([+-]([01][0-9]|2[0-3]):[0-5][0-9]|Z))?$"
+        },
+        "tz": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "all_day": {
+          "type": "boolean"
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "organizer": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "address": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "attendees": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "address": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "recurrence": {
+          "type": "object",
+          "properties": {
+            "rrule": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "rdate": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([+-]([01][0-9]|2[0-3]):[0-5][0-9]|Z))?$"
+              }
+            },
+            "exdate": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([+-]([01][0-9]|2[0-3]):[0-5][0-9]|Z))?$"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "status": {
+          "enum": [
+            "confirmed",
+            "tentative",
+            "cancelled"
+          ]
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      },
+      "additionalProperties": false
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "deleted"
+        ]
+      },
+      "then": {
+        "properties": {
+          "body": {
+            "const": {
+              "text": ""
+            }
+          },
+          "attachments": {
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "const": "message"
+          }
+        },
+        "not": {
+          "required": [
+            "deleted"
+          ]
+        }
+      },
+      "then": {
+        "properties": {
+          "body": {
+            "$ref": "#/$defs/message"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "const": "event"
+          }
+        },
+        "not": {
+          "required": [
+            "deleted"
+          ]
+        }
+      },
+      "then": {
+        "properties": {
+          "body": {
+            "$ref": "#/$defs/event"
+          }
+        }
+      }
+    }
+  ],
   "additionalProperties": false
 }

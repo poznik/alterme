@@ -105,17 +105,25 @@ class Mail:
             key, sphere, external_id, "1", at, {"text": text, "thread": thread}
         )
 
-    async def delete(self, external_id, *, key="inbox", sphere="family"):
-        return await self._store(key, sphere, external_id, "deleted", None, {"text": ""}, True)
+    async def delete(self, external_id, *, key="inbox", sphere="family", kind="message"):
+        return await self._store(
+            key, sphere, external_id, "deleted", None, {"text": ""}, True, kind=kind
+        )
 
-    async def _store(self, key, sphere, external_id, version, at, body, deleted=False):
+    async def event(self, external_id, version, body, *, key="calendar", sphere="family"):
+        """A calendar event as collector-caldav stores it."""
+        return await self._store(key, sphere, external_id, version, None, body, kind="event")
+
+    async def _store(
+        self, key, sphere, external_id, version, at, body, deleted=False, *, kind="message"
+    ):
         _, rule = await self.source(key, sphere)
         headers = envelope.build(
             instance="mail", type="raw.record.v1", spheres=[sphere], msg_id=True
         )
         # A tombstone carries exactly {"text": ""}.
         extra = {"deleted": True} if deleted else {}
-        if not deleted:
+        if not deleted and kind == "message":
             body = {**body, "author": {"address": "alice@example.com", "name": "Алиса"}}
         await self.nc.jetstream().publish(
             "evt.raw.record.v1.mail",
@@ -124,7 +132,7 @@ class Mail:
                     **extra,
                     "source_key": key,
                     "revision": rule["revision"],
-                    "kind": "message",
+                    "kind": kind,
                     "external_id": external_id,
                     "external_version": version,
                     "at": at or datetime.now(UTC).isoformat().replace("+00:00", "Z"),

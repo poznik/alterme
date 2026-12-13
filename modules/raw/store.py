@@ -327,8 +327,8 @@ class Store:
             await conn.execute("LOCK TABLE records IN SHARE ROW EXCLUSIVE MODE")
             await conn.execute(
                 """INSERT INTO records (source_id, external_id, external_version, id, version,
-                       at, body, attachments, content_hash, revision, sphere, deleted)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                       at, body, attachments, content_hash, revision, sphere, deleted, kind)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 (
                     *key,
                     record_id,
@@ -340,6 +340,7 @@ class Store:
                     source["revision"],
                     source["sphere"],
                     body.get("deleted", False),
+                    body["kind"],
                 ),
             )
             await _notify(

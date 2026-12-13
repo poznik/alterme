@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -82,6 +83,33 @@ func TestKnowledgeBuilderManifestRights(t *testing.T) {
 	} {
 		if slices.Contains(got.Publish, s) {
 			t.Errorf("builder may publish %s", s)
+		}
+	}
+}
+
+// The calendar collector is an ordinary collector: sources, receipts and records only.
+func TestCalendarCollectorManifestRights(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "modules", "collector-caldav", "alterme.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := ParseYAML(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := Rights(Instance{"calendar-a", m}, []Instance{{"calendar-a", m}})
+	for _, s := range []string{
+		"evt.raw.record.v1.calendar-a",
+		"rpc.raw.v1.sources.check._from.calendar-a",
+		"rpc.raw.v1.receipts.get._from.calendar-a",
+	} {
+		if !slices.Contains(got.Publish, s) {
+			t.Errorf("collector cannot publish %s: %v", s, got.Publish)
+		}
+	}
+	for _, s := range got.Publish {
+		if strings.HasPrefix(s, "rpc.raw.v1.records.") || s == "rpc.gate.v1.pass.service" {
+			t.Errorf("collector may publish %s", s)
 		}
 	}
 }

@@ -117,3 +117,70 @@ async def test_relabel_refreshes_revisions_without_a_model(stand):
     item = await until(moved)
     assert item["sources"][0]["revision"] == before["sources"][0]["revision"] + 1
     await stand.settle(2)
+
+
+EVENT = {
+    "uid": "standup@example.com",
+    "title": "Планёрка",
+    "text": "Обсудить релиз",
+    "start": "2026-03-29T10:00:00+02:00",
+    "end": "2026-03-29T10:30:00+02:00",
+    "tz": "Europe/Berlin",
+    "all_day": False,
+    "location": "Переговорная",
+    "recurrence": {"rrule": ["FREQ=WEEKLY;BYDAY=MO"]},
+    "status": "confirmed",
+}
+
+
+async def test_calendar_events_go_to_knowledge_without_a_model(stand):
+    await stand.start_builder()
+    await stand.mail.event("standup", "v1", EVENT)
+    await stand.mail.event(
+        "vacation",
+        "v1",
+        {
+            "uid": "vacation@example.com",
+            "title": "Отпуск",
+            "text": "",
+            "start": "2026-12-28",
+            "end": "2026-12-31",
+            "all_day": True,
+            "status": "confirmed",
+        },
+    )
+
+    async def count(n):
+        rows = await stand.items()
+        return len(rows) == n and rows
+
+    rows = await until(lambda: count(2))
+    standup = next(r for r in rows if r["text"] == "Планёрка")
+    assert standup["kind"] == "event" and standup["status"] == "open"
+    assert standup["due"] == datetime(2026, 3, 29, 8, 0, tzinfo=UTC)
+    vacation = next(r for r in rows if r["text"] == "Отпуск")
+    assert vacation["due"] == datetime(2026, 12, 28, tzinfo=UTC)
+
+    # Moved, then cancelled, then deleted: the same item follows every version.
+    await stand.mail.event("standup", "v2", {**EVENT, "start": "2026-03-30T11:00:00+02:00"})
+
+    async def moved():
+        [row] = [r for r in await stand.items() if r["key"] == standup["key"]]
+        return row["due"] == datetime(2026, 3, 30, 9, 0, tzinfo=UTC) and row
+
+    assert len((await until(moved))["sources"]) == 1
+    await stand.mail.event("standup", "v3", {**EVENT, "status": "cancelled"})
+
+    async def status(value):
+        [row] = [r for r in await stand.items() if r["key"] == standup["key"]]
+        return row["status"] == value and row
+
+    await until(lambda: status("archived"))
+    await stand.mail.delete("vacation", key="calendar", kind="event")
+
+    async def gone():
+        [row] = [r for r in await stand.items() if r["key"] == vacation["key"]]
+        return row["status"] == "archived" and row["sources"] == [] and row
+
+    await until(gone)
+    assert stand.seen == []

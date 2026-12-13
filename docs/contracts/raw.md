@@ -116,9 +116,16 @@
 | `kind` | Тело |
 |---|---|
 | `message` | `author {ref, name, address}`, `subject`, `text`, `thread`, `reply_to`, `attachments [ref]` |
-| `event` | `title`, `start`, `end`, `tz`, `all_day`, `location`, `organizer`, `attendees`, `recurrence`, `status` |
+| `event` | `uid`, `title`, `text`, `start`, `end`, `all_day`, `status`; необязательные `recurrence_id`, `tz`, `location`, `organizer {name, address}`, `attendees [{name, address, status}]`, `recurrence {rrule, rdate, exdate}`, `url` |
 | `document` | `title`, `status`, `fields {}`, `body`, `url`, `updated_at` — тикет, страница, задача внешней системы |
 | `contact` | `names`, `addresses`, `phones`, `org`, `role` |
+
+Событие календаря (шаг 13). `start` и `end` — момент со смещением, например
+`2026-03-29T10:00:00+02:00`, или дата `YYYY-MM-DD` у события на весь день (`end`
+не включается). Местное время без смещения не принимается. `status` —
+`confirmed`, `tentative` или `cancelled`. Повторения хранятся правилом, без
+развёртки; изменённый повтор — отдельная запись с `recurrence_id`. Подробности —
+[календарь CalDAV](caldav.md). Схема — `contracts/raw/v1/record.schema.json`.
 
 `author.ref` — адрес автора в его системе (`telegram:user/42`, `mailto:bob@example.com`).
 Склейка адресов в людей — в знаниях, не здесь.
@@ -128,8 +135,8 @@
 1. Сборщик сохраняет ключ попытки `ce-id` до публикации. Вложения кладёт в
    бакет сырья, затем отправляет `evt.raw.record.v1.<сборщик>` в `RAW_RECORD_V1`.
    Для сообщения нужны `source_key`, `revision` правила, `external_id`,
-   `external_version` (непустая строка), `kind: message`, время `at` в UTC,
-   `body` с обязательным `text` и массив `attachments` из объектов `{"ref": …}`.
+   `external_version` (непустая строка), `kind` (`message` или `event`), время `at`
+   в UTC, `body` с обязательным `text` и массив `attachments` из объектов `{"ref": …}`.
    Порядок вложений сохраняется. Сферу берём из правила и передаём в заголовке.
 2. Сырьё проверяет размер и SHA-256 каждого вложения и сохраняет файлы
    на своём томе. Только затем в одной транзакции фиксирует версию, ссылки
@@ -184,7 +191,7 @@
 | `records.attachment {id, n, version?}` | вложение с индексом от нуля, по умолчанию из последней версии. Сырьё сверяет размер и SHA-256, кладёт копию во входящий бакет вызывающего и возвращает новую ссылку `ref` |
 | `records.search {text, kinds?, sources?, authors?, from?, to?, limit?, cursor?}` | поиск по теме и тексту последних версий с русской морфологией, от новых поступлений к старым |
 | `records.thread {id, limit?, cursor?}` | последние версии одной ветки того же источника по времени письма. Без идентификатора ветки возвращается только запрошенное письмо |
-| `records.since {cursor?, kinds?, limit?}` | все новые версии в порядке фиксации, включая промежуточные |
+| `records.since {cursor?, kinds?, limit?}` | все новые версии в порядке фиксации, включая промежуточные. Без `kinds` — только `message` |
 | `sources.revisions {ids}` | без содержимого: текущие `revision`, `mode` и `sphere` источников для [проверки производных](knowledge.md#доступ-к-производным-записям). Вызывает модуль со служебным пропуском, другой пропуск — `denied`. Ответ `{sources: [{id, revision, mode, sphere?}]}`, неизвестные идентификаторы в нём отсутствуют. Источник вне сфер пропуска, в `skip` или `pending` возвращается без сферы, `mode` — `closed`. До 500 идентификаторов |
 | `sources.list {collector?, mode?, confirmed?}` | только доступные источники, включая разрешённые по наследованию. Идентификатор закрытого родителя скрыт |
 | `stats {}` | количество записей по доступным источникам за всё время и за последние сутки, дата последнего сообщения |

@@ -127,6 +127,9 @@ jobs:
       - name: IMAP (two GreenMail accounts, Postgres and JetStream)
         working-directory: .
         run: sh tools/test-module.sh collector-imap
+      - name: CalDAV (Radicale, Postgres and JetStream)
+        working-directory: .
+        run: sh tools/test-module.sh collector-caldav
       - name: AI routing and connector (local test doubles)
         working-directory: .
         run: |

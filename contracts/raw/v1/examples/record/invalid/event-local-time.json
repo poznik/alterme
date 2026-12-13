@@ -1,0 +1,18 @@
+{
+  "source_key": "calendar:/alice/work/",
+  "revision": 1,
+  "external_id": "caldav:calendar-a:%2Falice%2Fwork%2F:standup%40example.com",
+  "external_version": "3f2a9c1b7d4e5f60",
+  "kind": "event",
+  "at": "2026-12-10T08:00:00Z",
+  "body": {
+    "uid": "standup@example.com",
+    "title": "Планёрка",
+    "text": "",
+    "start": "2026-03-29T10:00:00",
+    "end": "2026-03-29T10:30:00",
+    "all_day": false,
+    "status": "confirmed"
+  },
+  "attachments": []
+}

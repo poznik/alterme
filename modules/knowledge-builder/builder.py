@@ -1,4 +1,5 @@
 """Build knowledge items from raw letters (decision 121).
+# ruff: noqa: RUF001 -- item details are Russian and use Cyrillic letters.
 
 The journal cursor of ``records.since`` lives in the builder's SQLite. Each version
 is queued once: a replayed journal costs reads, not model calls. Letters of one
@@ -11,7 +12,8 @@ import asyncio
 import contextlib
 import logging
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as clock
 from pathlib import Path
 
 from alterme import BusError, Conflict, Denied, Module
@@ -121,7 +123,10 @@ class Builder:
         while not self.closing:
             cursor = self.state.cursor
             try:
-                page = await self.raw("records.since", {"cursor": cursor, "limit": PAGE})
+                page = await self.raw(
+                    "records.since",
+                    {"cursor": cursor, "limit": PAGE, "kinds": ["message", "event"]},
+                )
             except Denied:
                 if cursor == "0":
                     raise
@@ -160,6 +165,11 @@ class Builder:
                 except Denied:
                     # Access was revoked after the journal read: nothing goes to a model.
                     continue
+            for row in rows:
+                if row.get("kind") == "event":
+                    # A calendar event is already structured: no model call.
+                    await self.place_event(thread, row)
+            rows = [r for r in rows if r.get("kind") != "event"]
             if not rows:
                 self.state.done(batch)
                 return
@@ -340,6 +350,48 @@ class Builder:
         return opens, refs
 
     # -- without a model ---------------------------------------------------------------
+
+    def event_item(self, row):
+        body = row["body"]
+        if body["all_day"]:
+            day = date.fromisoformat(body["start"])
+            due = datetime.combine(day, clock(0), tzinfo=self.app.timezone).isoformat()
+        else:
+            due = body["start"]
+        details = []
+        if body.get("location"):
+            details.append(f"Место: {body['location']}")
+        if body.get("recurrence", {}).get("rrule"):
+            details.append("Повторяется: " + "; ".join(body["recurrence"]["rrule"]))
+        if body.get("recurrence_id"):
+            details.append(f"Изменение повтора от {body['recurrence_id']}")
+        if body.get("tz"):
+            details.append(f"Часовой пояс: {body['tz']}")
+        if body.get("text"):
+            details.append(body["text"])
+        return {
+            "kind": "event",
+            "text": extract.clip(body.get("title") or "Событие без названия", 2000),
+            "details": extract.clip("\n".join(details), 20000),
+            "due": due,
+            "status": "archived" if body["status"] == "cancelled" else "open",
+        }
+
+    async def place_event(self, thread, row):
+        key = f"event:{row['id']}"
+        old = self.state.item(key)
+        source = {
+            "record": row["id"],
+            "version": row["version"],
+            "source": row["source"],
+            "revision": row["revision"],
+        }
+        body = {
+            "key": key,
+            **self.event_item(row),
+            "sources": merge_sources(old["sources"] if old else [], [source]),
+        }
+        await self.upsert(body, thread)
 
     async def remove_record(self, record):
         for key in self.state.keys_citing(record):

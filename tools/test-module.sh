@@ -2,8 +2,8 @@
 # Start tools/test-nats.sh up first. Tests using raw also need Postgres.
 set -eu
 case "${1:-}" in
-  demo|raw|knowledge|knowledge-builder|collector-imap|ai-router|llm-deepseek|assistant|channel-telegram) module=$1 ;;
-  *) echo "usage: $0 demo|raw|knowledge|knowledge-builder|collector-imap|ai-router|llm-deepseek|assistant|channel-telegram" >&2; exit 2 ;;
+  demo|raw|knowledge|knowledge-builder|collector-imap|collector-caldav|ai-router|llm-deepseek|assistant|channel-telegram) module=$1 ;;
+  *) echo "usage: $0 demo|raw|knowledge|knowledge-builder|collector-imap|collector-caldav|ai-router|llm-deepseek|assistant|channel-telegram" >&2; exit 2 ;;
 esac
 shift
 cd "$(dirname "$0")/.."
@@ -56,7 +56,7 @@ port=$(docker port "$pg" 5432/tcp)
 dsn="postgresql://postgres:$password@$port/postgres"
 case "$module" in
   demo) export ALTERME_DEMO_TEST_DSN="$dsn" ;;
-  raw|collector-imap|assistant) export ALTERME_RAW_TEST_DSN="$dsn" ;;
+  raw|collector-imap|collector-caldav|assistant) export ALTERME_RAW_TEST_DSN="$dsn" ;;
   knowledge) export ALTERME_KNOWLEDGE_TEST_DSN="$dsn" ;;
   knowledge-builder) export ALTERME_BUILDER_TEST_DSN="$dsn" ;;
 esac
@@ -81,6 +81,21 @@ if [ "$module" = collector-imap ]; then
   export ALTERME_TEST_IMAP_PORT="${mail_port##*:}" ALTERME_TEST_IMAP_PASSWORD="$secret"
   export ALTERME_TEST_IMAP_CA="$tls/ca.pem"
 fi
+if [ "$module" = collector-caldav ]; then
+  # Radicale with a one-off password; plain HTTP stays on the loopback address.
+  dav_dir=$(mktemp -d)
+  dav_secret=$(openssl rand -hex 18)
+  printf 'alice:%s\n' "$dav_secret" > "$dav_dir/users"
+  printf '[server]\nhosts = 0.0.0.0:5232\n[auth]\ntype = htpasswd\nhtpasswd_filename = /config/users\nhtpasswd_encryption = plain\n[storage]\nfilesystem_folder = /data/collections\n' > "$dav_dir/config"
+  chmod 644 "$dav_dir/users" "$dav_dir/config"
+  mail=$(docker create -p 127.0.0.1::5232 \
+    tomsquest/docker-radicale:3.5.4.0@sha256:99a1145aafab55f211389a303a553109d06ff2c00f634847a52b8561bd01f172)
+  docker cp "$dav_dir/config" "$mail:/config/config"
+  docker cp "$dav_dir/users" "$mail:/config/users"
+  rm -rf "$dav_dir"
+  docker start "$mail" >/dev/null
+  export ALTERME_TEST_CALDAV_URL="http://$(docker port "$mail" 5232/tcp)/" ALTERME_TEST_CALDAV_PASSWORD="$dav_secret"
+fi
 n=0
 until docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; do
   n=$((n + 1))
@@ -89,4 +104,4 @@ until docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; do
 done
 
 uv run --project sdk/python --locked --with 'psycopg[binary]>=3.2' --with 'aiohttp>=3.12,<4' \
-  python -m pytest -q "modules/$module"/tests "$@"
+  --with 'icalendar>=6,<7' python -m pytest -q "modules/$module"/tests "$@"

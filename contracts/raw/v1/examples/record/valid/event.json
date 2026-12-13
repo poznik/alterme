@@ -1,0 +1,22 @@
+{
+  "source_key": "calendar:/alice/work/",
+  "revision": 1,
+  "external_id": "caldav:calendar-a:%2Falice%2Fwork%2F:standup%40example.com",
+  "external_version": "3f2a9c1b7d4e5f60",
+  "kind": "event",
+  "at": "2026-12-10T08:00:00Z",
+  "body": {
+    "uid": "standup@example.com",
+    "title": "Планёрка",
+    "text": "",
+    "start": "2026-03-29T10:00:00+02:00",
+    "end": "2026-03-29T10:30:00+02:00",
+    "tz": "Europe/Berlin",
+    "all_day": false,
+    "organizer": {"name": "Боб", "address": "mailto:bob@example.com"},
+    "attendees": [{"name": "Алиса", "address": "mailto:alice@example.com", "status": "ACCEPTED"}],
+    "recurrence": {"rrule": ["FREQ=WEEKLY;BYDAY=MO"], "exdate": ["2026-04-06T10:00:00+02:00"]},
+    "status": "confirmed"
+  },
+  "attachments": []
+}

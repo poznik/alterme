@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS records (
     UNIQUE (source_id, external_id, external_version)
 );
 ALTER TABLE records ADD COLUMN IF NOT EXISTS deleted boolean NOT NULL DEFAULT false;
+ALTER TABLE records ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'message'
+    CHECK (kind IN ('message', 'event'));
 CREATE INDEX IF NOT EXISTS records_search ON records USING gin(search_vector);
 CREATE INDEX IF NOT EXISTS records_thread ON records(source_id, (body->>'thread'), at);
 

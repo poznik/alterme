@@ -360,3 +360,46 @@ async def test_source_revisions_follow_the_current_rule(store, seed, raw_bus):
     ]
     await store.set_rule(source["id"], source["revision"] + 2, "skip", None, confirm_count=1)
     assert (await revisions([source["id"]]))[0]["mode"] == "closed"
+
+
+async def test_events_are_records_of_their_own_kind(store, seed, read):
+    mail = await seed(text="Письмо")
+    source = next(s for s in await store.list_sources() if s["key"] == "inbox")
+    body = {
+        "uid": "standup@example.com",
+        "title": "Планёрка",
+        "text": "Обсудить релиз",
+        "start": "2026-03-29T10:00:00+02:00",
+        "end": "2026-03-29T10:30:00+02:00",
+        "tz": "Europe/Berlin",
+        "all_day": False,
+        "status": "confirmed",
+    }
+    headers = envelope.build(instance="mail", type="raw.record.v1", spheres=["family"])
+    event = RawEvent(
+        "raw.record.v1",
+        {
+            "source_key": "inbox",
+            "revision": source["revision"],
+            "kind": "event",
+            "external_id": "standup",
+            "external_version": "a1",
+            "at": "2026-03-01T00:00:00Z",
+            "body": body,
+            "attachments": [],
+        },
+        envelope.parse(headers),
+        1,
+    )
+    await store.ingest(event, None)
+    assert await store.get_receipt("mail", event.id) == {"status": "stored"}
+    assert [r["id"] for r in (await read("records.since", {}))["records"]] == [mail]
+    both = (await read("records.since", {"kinds": ["message", "event"]}))["records"]
+    assert [r["kind"] for r in both] == ["message", "event"]
+    assert both[1]["body"] == body
+    found = await read("records.search", {"text": "релиз", "kinds": ["event"]})
+    assert [r["kind"] for r in found["records"]] == ["event"]
+
+    local = {**event.body, "external_id": "local", "body": {**body, "start": "2026-03-29T10:00:00"}}
+    with pytest.raises(BadRequest):
+        await store.ingest(RawEvent("raw.record.v1", local, envelope.parse(headers), 1), None)
