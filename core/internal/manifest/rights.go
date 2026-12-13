@@ -205,6 +205,23 @@ func (m *Manifest) usesMethod(iface, method string) bool {
 	return false
 }
 
+// PressesButtons reports whether a channel forwards button presses to executors
+// (decision 125): it may ask the gatekeeper for press passes.
+func (m *Manifest) PressesButtons() bool {
+	if !m.IsChannel() {
+		return false
+	}
+	for _, r := range m.Uses.RPC {
+		if r.Interface == "button.v1" {
+			return true
+		}
+	}
+	return false
+}
+
+// IsDelivery reports whether the module chooses routes for outgoing messages.
+func (m *Manifest) IsDelivery() bool { return m.Kind == "delivery" }
+
 // IsChannel also covers legacy modules providing channel capabilities.
 func (m *Manifest) IsChannel() bool {
 	return m.providesInterface("channel.v1") || m.callsAssistant()
@@ -379,6 +396,12 @@ func Rights(self Instance, all []Instance) Permissions {
 	if m.IsChannel() {
 		pub["rpc.gate.v1.places.list"] = true
 	}
+	if m.PressesButtons() {
+		pub["rpc.gate.v1.pass.press"] = true
+	}
+	if m.IsDelivery() {
+		pub["rpc.gate.v1.routes.list"] = true
+	}
 	return Permissions{Publish: sortedKeys(pub), Subscribe: sortedKeys(sub)}
 }
 
@@ -402,7 +425,9 @@ func GatePermissions(all []Instance) Permissions {
 		"keys",
 		"pass.issue",
 		"pass.service",
+		"pass.press",
 		"places.list",
+		"routes.list",
 		"admin.sync-instances",
 		"admin.spheres",
 		"admin.service-get",
@@ -491,6 +516,9 @@ func Consent(m *Manifest) []Line {
 		if r.Interface == "assistant.v1" && m.callsAssistant() {
 			add("data", "Получает у вахтёра места канала и передаёт сообщения выбранному помощнику")
 		}
+		if r.Interface == "button.v1" && m.PressesButtons() {
+			add("data", "Получает у вахтёра пропуск нажатия кнопки участником и передаёт его исполнителю")
+		}
 	}
 	for _, t := range m.Uses.Events {
 		add("uses.events", "Получает события %s", t)
@@ -504,6 +532,9 @@ func Consent(m *Manifest) []Line {
 	}
 	for _, t := range m.Provides.Tools {
 		add("provides.tools", "Даёт модели инструмент %s (%s)", t.Name, t.Kind)
+	}
+	if m.IsDelivery() {
+		add("data", "Получает у вахтёра места, их участников и сферы для выбора маршрута")
 	}
 	switch m.Data.Access {
 	case "pass":

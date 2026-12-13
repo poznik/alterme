@@ -400,7 +400,12 @@ func (m *Manager) updateAsync(
 		fail("учётка шины", errors.New("учётка не найдена"))
 		return
 	}
-	if err := WriteFiles(m.instancesDir, name, m.busURL(), u.Seed, cfgBytes, mergedSecrets, m.pgHost(), dbName, dbPass, proxyKey); err != nil {
+	tz, err := m.timezone(ctx)
+	if err != nil {
+		fail("часовой пояс", err)
+		return
+	}
+	if err := WriteFiles(m.instancesDir, name, m.busURL(), u.Seed, cfgBytes, mergedSecrets, m.pgHost(), dbName, dbPass, proxyKey, tz); err != nil {
 		fail("файлы", err)
 		return
 	}
@@ -798,7 +803,12 @@ func (m *Manager) rollbackAsync(ctx context.Context, r store.Instance, b store.I
 		fail("учётка шины", errors.New("учётка не найдена"))
 		return
 	}
-	if err := WriteFiles(m.instancesDir, name, m.busURL(), u.Seed, b.Config, secrets, m.pgHost(), dbName, dbPass, proxyKey); err != nil {
+	tz, err := m.timezone(ctx)
+	if err != nil {
+		fail("часовой пояс", err)
+		return
+	}
+	if err := WriteFiles(m.instancesDir, name, m.busURL(), u.Seed, b.Config, secrets, m.pgHost(), dbName, dbPass, proxyKey, tz); err != nil {
 		fail("файлы", err)
 		return
 	}

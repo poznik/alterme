@@ -46,6 +46,8 @@ type Config struct {
 	DeadLetters DeadLetters
 	// Snapshots manages encrypted installation snapshots; nil disables snapshots.
 	Snapshots Snapshots
+	// Installation manages installation-wide settings; nil disables them.
+	Installation Installation
 	// UIPort is the public HTTPS port of the UI proxy (:8444 by default); 0 disables the link.
 	UIPort int
 }
@@ -99,6 +101,8 @@ func New(cfg Config) http.Handler {
 	mux.Handle("GET /api/dead-letters", h.requireSession(h.deadLettersList))
 	mux.Handle("POST /api/dead-letters/{seq}/retry", h.requireSession(h.deadLetterRetry))
 	mux.Handle("DELETE /api/dead-letters/{seq}", h.requireSession(h.deadLetterDiscard))
+	mux.Handle("GET /api/installation", h.requireSession(h.installationGet))
+	mux.Handle("PUT /api/installation", h.requireSession(h.installationSet))
 	mux.Handle("GET /api/snapshots", h.requireSession(h.snapshotsList))
 	mux.Handle("POST /api/snapshots", h.requireSession(h.snapshotsCreate))
 	mux.Handle("PUT /api/snapshots/settings", h.requireSession(h.snapshotsSettings))

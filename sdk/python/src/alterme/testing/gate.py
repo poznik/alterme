@@ -99,6 +99,7 @@ class Gate:
         place: str | None = "pl_test",
         ttl: int = 300,
         iat: int | None = None,
+        executor: str | None = None,
     ) -> dict[str, Any]:
         issued = int(time.time()) if iat is None else iat
         claims: dict[str, Any] = {
@@ -114,10 +115,12 @@ class Gate:
             "write": sorted(write),
             "acts": sorted(acts),
         }
-        if kind == "member" and place is not None:
+        if kind in ("member", "press") and place is not None:
             claims["place"] = place
-        if kind in ("member", "service"):
+        if kind in ("member", "service", "press"):
             claims["cnf"] = {"jwk": self._proof_jwk.copy()}
+        if executor is not None:
+            claims["press"] = {"executor": executor}
         return claims
 
     def sign(

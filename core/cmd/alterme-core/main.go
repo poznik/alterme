@@ -256,6 +256,7 @@ func serve(args []string, logger *slog.Logger) error {
 	opLock := &sync.Mutex{}
 	var comps server.Components
 	var insts server.Instances
+	var installation server.Installation
 	var dlqSvc server.DeadLetters
 	var snapSup snapshot.Supervisor
 	var pgHost string
@@ -286,6 +287,7 @@ func serve(args []string, logger *slog.Logger) error {
 		go dlqMgr.Run(ctx)
 		comps = sup
 		insts = mgr
+		installation = mgr
 		dlqSvc = dlqMgr
 		snapSup = sup
 		pgHost = pg.Host()
@@ -310,18 +312,19 @@ func serve(args []string, logger *slog.Logger) error {
 	srv := &http.Server{
 		Addr: *listen,
 		Handler: server.New(server.Config{
-			Version:     version,
-			StartedAt:   started,
-			Web:         webui.FS(),
-			Auth:        svc,
-			Limiter:     auth.NewLimiter(time.Now),
-			Logger:      logger,
-			Components:  comps,
-			Catalog:     cat,
-			Instances:   insts,
-			DeadLetters: dlqSvc,
-			Snapshots:   snapMgr,
-			UIPort:      uiPort,
+			Version:      version,
+			StartedAt:    started,
+			Web:          webui.FS(),
+			Auth:         svc,
+			Limiter:      auth.NewLimiter(time.Now),
+			Logger:       logger,
+			Components:   comps,
+			Catalog:      cat,
+			Instances:    insts,
+			DeadLetters:  dlqSvc,
+			Snapshots:    snapMgr,
+			Installation: installation,
+			UIPort:       uiPort,
 		}),
 		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: 10 * time.Second,

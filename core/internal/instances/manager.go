@@ -74,6 +74,8 @@ type Docker interface {
 
 // Store is what the instance manager needs of SQLite.
 type Store interface {
+	Timezone(ctx context.Context) (string, error)
+	SetTimezone(ctx context.Context, tz string) error
 	Instances(ctx context.Context) ([]store.Instance, error)
 	Instance(ctx context.Context, name string) (store.Instance, error)
 	AddInstance(ctx context.Context, in store.Instance, secrets map[string][]byte) error
@@ -627,7 +629,11 @@ func (m *Manager) restoreFiles(ctx context.Context, r store.Instance, man *manif
 		}
 		r.ProxyKey = key
 	}
-	return WriteFiles(m.instancesDir, r.Name, natsURL, u.Seed, r.Config, secrets, m.pgHost(), dbName, r.DBPassword, r.ProxyKey)
+	tz, err := m.timezone(ctx)
+	if err != nil {
+		return err
+	}
+	return WriteFiles(m.instancesDir, r.Name, natsURL, u.Seed, r.Config, secrets, m.pgHost(), dbName, r.DBPassword, r.ProxyKey, tz)
 }
 
 func (m *Manager) ensureHealthSub(sub *nats.Subscription) *nats.Subscription {
@@ -1018,7 +1024,12 @@ func (m *Manager) installAsync(ctx context.Context, in store.Instance, mod *mani
 		}
 	}
 
-	if err := WriteFiles(m.instancesDir, name, m.bus.URL(), u.Seed, in.Config, secBytes, m.pgHost(), dbName, in.DBPassword, in.ProxyKey); err != nil {
+	tz, err := m.timezone(ctx)
+	if err != nil {
+		fail("часовой пояс", err)
+		return
+	}
+	if err := WriteFiles(m.instancesDir, name, m.bus.URL(), u.Seed, in.Config, secBytes, m.pgHost(), dbName, in.DBPassword, in.ProxyKey, tz); err != nil {
 		fail("файлы", err)
 		return
 	}
@@ -1353,32 +1364,7 @@ func (m *Manager) UpdateConfig(ctx context.Context, name string, raw map[string]
 		return false, nil
 	}
 
-	needRestart := true
-	if nc, err := m.bus.Core(); err == nil && nc.IsConnected() {
-		rctx, cancel := context.WithTimeout(ctx, configTimeout)
-		reply, rerr := nc.RequestWithContext(rctx, "sys."+name+".config.changed", []byte("{}"))
-		cancel()
-		if rerr == nil {
-			status := reply.Header.Get("alter-status")
-			var ans struct {
-				Restart bool `json:"restart"`
-			}
-			if (status == "" || status == "ok") && json.Unmarshal(reply.Data, &ans) == nil && !ans.Restart {
-				needRestart = false
-			}
-		}
-	}
-	if needRestart {
-		if err := m.sup.Restart(ctx, componentName(name), system.KindConfigApplied, "применены настройки с перезапуском"); err != nil {
-			return true, err
-		}
-		m.pulseMu.Lock()
-		m.started[name] = m.now().UTC()
-		m.pulseMu.Unlock()
-		return true, nil
-	}
-	m.sup.Record(ctx, componentName(name), system.KindConfigApplied, "применены настройки без перезапуска", nil)
-	return false, nil
+	return m.notifyConfigChanged(ctx, name, "применены настройки")
 }
 
 // UpdateSecrets saves updated secret values, writes them to disk and restarts

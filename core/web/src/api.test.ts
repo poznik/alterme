@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   errorMessage,
+  parseInstallation,
   fetchDeadLetters,
   fetchSession,
   parseCatalogSnapshot,
@@ -333,5 +334,24 @@ describe("updates, dead letters and snapshots", () => {
     });
     expect(parseSnapshotsStatus({ ...status, next_retry_at: "later" })).toBeNull();
     expect(parseSnapshotsStatus({ ...status, next_retry_at: 1 })).toBeNull();
+  });
+});
+
+describe("parseInstallation", () => {
+  it("reads the installation timezone with the change result", () => {
+    expect(
+      parseInstallation({ timezone: "", effective: "UTC", default: "UTC", restarted: ["demo"], pending: [] }),
+    ).toEqual({ timezone: "", effective: "UTC", default: "UTC", restarted: ["demo"], pending: [] });
+    expect(parseInstallation({ timezone: "Europe/Berlin", effective: "Europe/Berlin", default: "UTC" })).toEqual({
+      timezone: "Europe/Berlin",
+      effective: "Europe/Berlin",
+      default: "UTC",
+    });
+  });
+
+  it("rejects malformed answers", () => {
+    expect(parseInstallation({ timezone: 3, effective: "UTC", default: "UTC" })).toBeNull();
+    expect(parseInstallation({ timezone: "", effective: "UTC" })).toBeNull();
+    expect(parseInstallation({ timezone: "", effective: "UTC", default: "UTC", restarted: [1] })).toBeNull();
   });
 });

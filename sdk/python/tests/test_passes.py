@@ -235,3 +235,35 @@ async def test_go_signed_sample_passes():
 
     pc = await v.verify(".".join(sample["canary"]), "gate")
     assert pc.kind == "canary" and pc.place is None and pc.read == {"family"}
+
+
+def press(gate: Gate, **fields):
+    base = {"bearer": SOURCE, "kind": "press", "read": [], "write": ["family"], "executor": "notes"}
+    return gate.claims(**(base | fields))
+
+
+async def test_press_pass(gate):
+    p = await verifier(gate).verify(gate.sign(press(gate)), SOURCE)
+    assert p.kind == "press" and p.executor == "notes" and p.place == "pl_test"
+    assert p.read == frozenset() and not p.can_read(["family"])
+    assert p.confirmation_key is not None
+    member = await verifier(gate).verify(gate.sign(claims(gate)), SOURCE)
+    assert member.executor is None
+
+
+PRESS_BAD = {
+    "no executor": lambda g: g.sign(press(g, executor=None)),
+    "empty executor": lambda g: g.sign(press(g, executor="")),
+    "reads": lambda g: g.sign(press(g, read=["family"])),
+    "no place": lambda g: g.sign(press(g, place=None)),
+    "member names executor": lambda g: g.sign(claims(g, executor="notes")),
+    "service names executor": lambda g: g.sign(
+        claims(g, kind="service", place=None, executor="notes")
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(PRESS_BAD))
+async def test_press_refused(gate, case):
+    with pytest.raises(Denied):
+        await verifier(gate).verify(PRESS_BAD[case](gate), SOURCE)

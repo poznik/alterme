@@ -19,7 +19,9 @@ func (s *Service) ServeBus(ctx context.Context, nc *nats.Conn) ([]*nats.Subscrip
 		"keys":                 s.handleKeys,
 		"pass.issue":           s.handlePassIssue,
 		"pass.service":         s.handlePassService,
+		"pass.press":           s.handlePassPress,
 		"places.list":          s.handlePlacesList,
+		"routes.list":          s.handleRoutesList,
 		"admin.sync-instances": s.handleAdminSync,
 		"admin.spheres":        s.handleAdminSpheres,
 		"admin.service-get":    s.handleAdminServiceGet,
@@ -176,6 +178,42 @@ func (s *Service) handlePassService(ctx context.Context, source string, _ []byte
 		return nil, "denied", err
 	}
 	return res, "internal", err
+}
+
+func (s *Service) handlePassPress(ctx context.Context, source string, data []byte) (any, string, error) {
+	var req struct {
+		Place    string `json:"place"`
+		Member   string `json:"member"`
+		Executor string `json:"executor"`
+		Act      string `json:"act"`
+	}
+	if err := json.Unmarshal(data, &req); err != nil || req.Place == "" || req.Member == "" || req.Executor == "" {
+		return nil, "bad_request", errors.New("нужны place, member и executor")
+	}
+	res, err := s.IssuePressPass(ctx, source, req.Place, req.Member, req.Executor, req.Act)
+	if errors.Is(err, ErrDenied) {
+		return nil, "denied", err
+	}
+	if err != nil {
+		return nil, "internal", err
+	}
+	return struct {
+		Pass string `json:"pass"`
+		Exp  int64  `json:"exp"`
+	}{Pass: res.Pass, Exp: res.Exp}, "", nil
+}
+
+func (s *Service) handleRoutesList(ctx context.Context, source string, _ []byte) (any, string, error) {
+	routes, err := s.RoutesList(ctx, source)
+	if errors.Is(err, ErrDenied) {
+		return nil, "denied", err
+	}
+	if err != nil {
+		return nil, "internal", err
+	}
+	return struct {
+		Places []RouteView `json:"places"`
+	}{Places: routes}, "", nil
 }
 
 func (s *Service) handlePlacesList(ctx context.Context, source string, _ []byte) (any, string, error) {

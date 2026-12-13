@@ -30,6 +30,12 @@ type PassClaims struct {
 	Read   []string          `json:"read"`
 	Write  []string          `json:"write"`
 	Acts   []string          `json:"acts"`
+	Press  *PassPress        `json:"press,omitempty"`
+}
+
+// PassPress names the executor a press pass is addressed to (decision 125).
+type PassPress struct {
+	Executor string `json:"executor"`
 }
 
 // PassConfirmation binds a member or service pass to the caller's public NKey.
@@ -74,8 +80,14 @@ func SignPass(seed []byte, kid string, c PassClaims) (string, error) {
 	if len(seed) != ed25519.SeedSize {
 		return "", fmt.Errorf("gate: bad seed length %d", len(seed))
 	}
+	if (c.Kind == "press") != (c.Press != nil) {
+		return "", fmt.Errorf("gate: only a press pass names an executor")
+	}
+	if c.Press != nil && (c.Press.Executor == "" || len(c.Read) != 0) {
+		return "", fmt.Errorf("gate: a press pass needs an executor and reads nothing")
+	}
 	switch c.Kind {
-	case "member", "service":
+	case "member", "service", "press":
 		if c.CNF == nil || c.CNF.JWK.Kty != "OKP" || c.CNF.JWK.Crv != "Ed25519" {
 			return "", fmt.Errorf("gate: pass requires a public Ed25519 confirmation key")
 		}
