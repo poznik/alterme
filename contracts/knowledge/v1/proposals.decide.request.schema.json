@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/poznik/alterme/main/contracts/knowledge/v1/proposals.decide.request.schema.json",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "decision": {
+      "enum": [
+        "accept",
+        "reject"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "decision"
+  ]
+}

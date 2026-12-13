@@ -2,8 +2,8 @@
 # Start tools/test-nats.sh up first. Tests using raw also need Postgres.
 set -eu
 case "${1:-}" in
-  demo|raw|collector-imap|ai-router|llm-deepseek|assistant|channel-telegram) module=$1 ;;
-  *) echo "usage: $0 demo|raw|collector-imap|ai-router|llm-deepseek|assistant|channel-telegram" >&2; exit 2 ;;
+  demo|raw|knowledge|collector-imap|ai-router|llm-deepseek|assistant|channel-telegram) module=$1 ;;
+  *) echo "usage: $0 demo|raw|knowledge|collector-imap|ai-router|llm-deepseek|assistant|channel-telegram" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/.."
 if [ -z "${UV_PROJECT_ENVIRONMENT:-}" ] && grep -qi microsoft /proc/version 2>/dev/null; then
@@ -56,6 +56,7 @@ dsn="postgresql://postgres:$password@$port/postgres"
 case "$module" in
   demo) export ALTERME_DEMO_TEST_DSN="$dsn" ;;
   raw|collector-imap|assistant) export ALTERME_RAW_TEST_DSN="$dsn" ;;
+  knowledge) export ALTERME_KNOWLEDGE_TEST_DSN="$dsn" ;;
 esac
 if [ "$module" = collector-imap ]; then
   # A private one-day certificate exercises the normal verified IMAPS connection.

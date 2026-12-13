@@ -1,0 +1,39 @@
+manifest: 1
+id: knowledge
+version: 1.0.0
+name: Знания
+summary: Хранит дерево тем, людей, задачи и встречи из сырья и правки людей поверх машинных.
+kind: storage
+license: Apache-2.0
+image: 127.0.0.1:5000/alterme-knowledge
+instances: one
+provides:
+  rpc:
+    - interface: knowledge.v1
+      methods:
+        - nodes.tree
+        - nodes.get
+        - nodes.upsert
+        - people.get
+        - people.search
+        - people.resolve
+        - people.upsert
+        - items.query
+        - items.get
+        - items.upsert
+        - items.edit
+        - items.offer
+        - log
+        - proposals.list
+        - proposals.create
+        - proposals.decide
+    - interface: button.v1
+      methods: [press]
+  events: [knowledge.changed.v1, knowledge.proposal.v1, audit.release.v1]
+uses:
+  rpc:
+    - interface: raw.v1
+      methods: [sources.revisions]
+data: {access: service, owner: true}
+storage: {database: true}
+backup: [database]

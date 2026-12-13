@@ -149,6 +149,7 @@ def write_run_dir(
     server: NatsServer,
     config: dict[str, Any] | None = None,
     secrets: dict[str, str] | None = None,
+    timezone: str = "UTC",
 ) -> None:
     """Fill a folder the way the core fills /run/alterme."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -156,6 +157,8 @@ def write_run_dir(
     (folder / "instance.json").write_text(json.dumps(info), encoding="utf-8")
     (folder / "nats.creds").write_text(server.seed.read_text(encoding="utf-8"), encoding="utf-8")
     (folder / "config.json").write_text(json.dumps(config or {}), encoding="utf-8")
+    installation = json.dumps({"timezone": timezone})
+    (folder / "installation.json").write_text(installation, encoding="utf-8")
     if secrets:
         (folder / "secrets").mkdir(exist_ok=True)
         for key, value in secrets.items():
@@ -172,12 +175,15 @@ async def run_module(
     config: dict[str, Any] | None = None,
     secrets: dict[str, str] | None = None,
     grace: float = 5.0,
+    timezone: str = "UTC",
 ) -> AsyncIterator[Module]:
     """Run a module in this process on the test NATS with a temporary /run/alterme."""
     srv = server or nats_server()
     with tempfile.TemporaryDirectory(prefix="alterme-run-") as tmp:
         run = Path(tmp) / "run"
-        write_run_dir(run, instance=instance, server=srv, config=config, secrets=secrets)
+        write_run_dir(
+            run, instance=instance, server=srv, config=config, secrets=secrets, timezone=timezone
+        )
         if isinstance(manifest, Path):
             parsed = Manifest.load(manifest)
         else:

@@ -1,0 +1,22 @@
+{
+  "facts": [
+    {
+      "kind": "name",
+      "value": "Боб",
+      "sphere": "work"
+    },
+    {
+      "kind": "address",
+      "value": "mailto:bob@example.com",
+      "sphere": "work",
+      "sources": [
+        {
+          "record": "01HZ0000000000000000000001",
+          "version": 2,
+          "source": "01HZ0000000000000000000002",
+          "revision": 3
+        }
+      ]
+    }
+  ]
+}

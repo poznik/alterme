@@ -308,6 +308,31 @@ def register_reads(app: Module, get_store: Callable[[], Store]) -> None:
     for method in QUERIES:
         app.rpc("raw.v1", method, needs_pass=True)(read)
 
+    @app.rpc("raw.v1", "sources.revisions", needs_pass=True)
+    async def revisions(req: Request) -> dict[str, Any]:
+        # Decision 131: a derived record is shown only while every source keeps its revision.
+        if req.pass_ is None or req.pass_.kind != "service":
+            raise Denied("sources.revisions needs a service pass")
+        async with await get_store().connect() as db:
+            rows = await (
+                await db.execute(
+                    SQL("""SELECT s.id, s.revision, CASE WHEN {} THEN s.sphere END AS sphere
+                        FROM sources s WHERE s.id = ANY(%(ids)s::text[])
+                        ORDER BY array_position(%(ids)s::text[], s.id)""").format(VISIBLE),
+                    {"ids": req.body["ids"], "read": sorted(req.pass_.read)},
+                )
+            ).fetchall()
+        sources = []
+        for row in rows:
+            item = {"id": row["id"], "revision": row["revision"], "mode": "closed"}
+            if row["sphere"] is not None:
+                item.update(mode="read", sphere=row["sphere"])
+            sources.append(item)
+        await app.audit_release(
+            req, released=len(sources), denied=len(req.body["ids"]) - len(sources)
+        )
+        return {"sources": sources}
+
     @app.canary
     async def canary(pass_: Pass, foreign: list[str]) -> list[list[str]]:
         # A raw source has exactly one effective sphere or none.
