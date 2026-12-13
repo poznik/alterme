@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/poznik/alterme/main/contracts/knowledge/v1/people.resolve.request.schema.json",
+  "type": "object",
+  "properties": {
+    "address": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 320,
+      "pattern": "^[a-z][a-z0-9+.-]*:"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "address"
+  ]
+}

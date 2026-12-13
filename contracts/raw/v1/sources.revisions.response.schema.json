@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/poznik/alterme/main/contracts/raw/v1/sources.revisions.response.schema.json",
+  "type": "object",
+  "required": ["sources"],
+  "properties": {
+    "sources": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "required": ["id", "revision", "mode"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"},
+          "revision": {"type": "integer", "minimum": 1},
+          "mode": {"enum": ["read", "closed"]},
+          "sphere": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"}
+        },
+        "additionalProperties": false,
+        "if": {"properties": {"mode": {"const": "read"}}},
+        "then": {"required": ["sphere"]},
+        "else": {"not": {"required": ["sphere"]}}
+      }
+    }
+  },
+  "additionalProperties": false
+}

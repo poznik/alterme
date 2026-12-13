@@ -1,0 +1,9 @@
+{
+  "facts": [
+    {
+      "kind": "relation",
+      "value": "Алиса",
+      "sphere": "family"
+    }
+  ]
+}

@@ -118,6 +118,9 @@ jobs:
       - name: raw (Postgres, NATS, source settings and pass canaries)
         working-directory: .
         run: sh tools/test-module.sh raw
+      - name: knowledge (Postgres, NATS, raw revisions and pass canaries)
+        working-directory: .
+        run: sh tools/test-module.sh knowledge
       - name: IMAP (two GreenMail accounts, Postgres and JetStream)
         working-directory: .
         run: sh tools/test-module.sh collector-imap

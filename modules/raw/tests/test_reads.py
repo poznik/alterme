@@ -321,3 +321,42 @@ async def test_invalid_queries_and_indistinguishable_denials(seed, read):
     with pytest.raises(Denied) as missing:
         await read("records.get", {"ids": [ulid.new()]})
     assert hidden.value.body() == missing.value.body()
+
+
+async def test_source_revisions_follow_the_current_rule(store, seed, raw_bus):
+    caller, gate = raw_bus
+    await seed(text="Письмо")
+    source = next(s for s in await store.list_sources() if s["key"] == "inbox")
+
+    async def revisions(ids, spheres=("family",), kind="service"):
+        token = gate.issue(kind=kind, sub="reader", place=None, bearer="reader", read=spheres)
+        return (await caller.call("raw.v1", "sources.revisions", {"ids": ids}, pass_=token))[
+            "sources"
+        ]
+
+    unknown = ulid.new()
+    first = await revisions([unknown, source["id"]])
+    assert first == [
+        {"id": source["id"], "revision": source["revision"], "mode": "read", "sphere": "family"}
+    ]
+    assert await revisions([source["id"]], ("work",)) == [
+        {"id": source["id"], "revision": source["revision"], "mode": "closed"}
+    ]
+    with pytest.raises(Denied):
+        await caller.call(
+            "raw.v1",
+            "sources.revisions",
+            {"ids": [source["id"]]},
+            pass_=gate.issue(bearer="reader", read=["family"]),
+        )
+
+    await store.set_rule(source["id"], source["revision"], "read", "work")
+    assert await revisions([source["id"]]) == [
+        {"id": source["id"], "revision": source["revision"] + 1, "mode": "closed"}
+    ]
+    await store.set_rule(source["id"], source["revision"] + 1, "read", "family")
+    assert await revisions([source["id"]]) == [
+        {"id": source["id"], "revision": source["revision"] + 2, "mode": "read", "sphere": "family"}
+    ]
+    await store.set_rule(source["id"], source["revision"] + 2, "skip", None, confirm_count=1)
+    assert (await revisions([source["id"]]))[0]["mode"] == "closed"

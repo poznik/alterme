@@ -20,10 +20,12 @@ from nats.aio.client import Client
 from nats.aio.msg import Msg
 from nats.aio.subscription import Subscription
 
-from .. import ulid
+from .. import envelope, ulid
+from ..errors import EnvelopeError
 from ..passes import AUDIENCE, ISSUER, TYP
 
 KEYS_SUBJECT = "rpc.gate.v1.keys"
+SERVICE_SUBJECT = "rpc.gate.v1.pass.service"
 TEST_PROOF_SEED: bytes = nkeys.encode_seed(os.urandom(32), nkeys.PREFIX_BYTE_USER)
 
 
@@ -48,7 +50,10 @@ class Gate:
         self.keys: dict[str, Ed25519PrivateKey] = {}
         self.kid = self._new_key()
         self.requests = 0
+        self.service_spheres: dict[str, list[str]] = {}
+        """Service spheres by instance: ``pass.service`` answers only these instances."""
         self._sub: Subscription | None = None
+        self._service_sub: Subscription | None = None
         _, raw = nkeys.decode_seed(proof_seed.strip())
         proof_key = Ed25519PrivateKey.from_private_bytes(raw)
         self._proof_jwk = {
@@ -79,13 +84,32 @@ class Gate:
             headers = {"content-type": "application/json", "alter-status": "ok"}
             await nc.publish(msg.reply, json.dumps(self.jwks()).encode(), headers=headers)
 
+        async def service(msg: Msg) -> None:
+            try:
+                source = envelope.parse(msg.headers or {}).instance
+            except EnvelopeError:
+                source = ""
+            spheres = self.service_spheres.get(source)
+            if not spheres:
+                headers = {"content-type": "application/json", "alter-status": "denied"}
+                await nc.publish(msg.reply, b"{}", headers=headers)
+                return
+            token = self.issue(
+                kind="service", sub=source, place=None, bearer=source, read=spheres, write=spheres
+            )
+            body = {"pass": token, "exp": int(time.time()) + 300, "read": spheres, "write": spheres}
+            headers = {"content-type": "application/json", "alter-status": "ok"}
+            await nc.publish(msg.reply, json.dumps(body).encode(), headers=headers)
+
         self._sub = await nc.subscribe(KEYS_SUBJECT, queue="gate.v1", cb=answer)
+        self._service_sub = await nc.subscribe(SERVICE_SUBJECT, queue="gate.v1", cb=service)
         await nc.flush()
 
     async def down(self) -> None:
-        if self._sub is not None:
-            await self._sub.unsubscribe()
-            self._sub = None
+        for sub in (self._sub, self._service_sub):
+            if sub is not None:
+                await sub.unsubscribe()
+        self._sub = self._service_sub = None
 
     def claims(
         self,

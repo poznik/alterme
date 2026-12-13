@@ -20,6 +20,7 @@ provides:
         - records.thread
         - records.attachment
         - records.since
+        - sources.revisions
         - sources.list
         - stats
   events: [raw.stored.v1, raw.relabeled.v1, audit.release.v1]
