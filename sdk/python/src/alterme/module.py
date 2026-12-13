@@ -517,7 +517,7 @@ class Module:
                 if rpc.interface == "llm.v1":
                     op = body.get("op") if isinstance(body, dict) else None
                     if not isinstance(op, str) or msg.subject != (
-                        f"rpc.llm.v1.complete._from.{env.instance}.{op}"
+                        f"rpc.llm.v1.{rpc.method}._from.{env.instance}.{op}"
                     ):
                         raise BadRequest("operation or sender does not match the model address")
                 if rpc.interface == "llm-provider.v1" and msg.subject != (
@@ -590,12 +590,17 @@ class Module:
         """Call a method of another module; returns the body of ``ok`` or raises."""
         if interface == "llm.v1":
             op = body.get("op") if isinstance(body, dict) else None
-            if (
-                method != "complete"
-                or not isinstance(op, str)
-                or not self._manifest
-                or op not in self._manifest.llm_operations
-            ):
+            allowed = (
+                frozenset()
+                if not self._manifest or not isinstance(op, str)
+                else self._manifest.llm_operations
+                if method == "complete"
+                else self._manifest.llm_jobs
+                if method in ("submit", "result")
+                else frozenset()
+            )
+            if not isinstance(op, str) or op not in allowed:
+                # complete serves sync operations; submit and result serve mode: job.
                 raise PermissionError("operation is not in uses.ai of the manifest")
             if instance is not None or pass_ is not None:
                 raise BadRequest("model calls do not accept an instance or a pass")
@@ -609,8 +614,9 @@ class Module:
             if not instance or not envelope.INSTANCE.fullmatch(instance) or pass_ is not None:
                 raise BadRequest("model connectors require an instance and do not accept a pass")
         if timeout is None:
-            # The longest configured conversation deadline is two minutes.
-            timeout = 125.0 if interface == "llm.v1" else REQUEST_TIMEOUT
+            # The longest configured conversation deadline is two minutes. A job
+            # submit or result answers at once.
+            timeout = 125.0 if (interface, method) == ("llm.v1", "complete") else REQUEST_TIMEOUT
         return await self._call(interface, method, body, instance, pass_, spheres, timeout)
 
     async def _call(

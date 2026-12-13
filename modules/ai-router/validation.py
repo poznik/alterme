@@ -126,6 +126,27 @@ def request(body, labels):
     return messages, tools, spheres
 
 
+def job(body, labels):
+    """A background job: the whole history at once, no tools and no continuation."""
+    _object(body, {"op", "messages"}, {"key"})
+    _require(isinstance(body["op"], str))
+    key = body.get("key")
+    _require(key is None or (isinstance(key, str) and 0 < len(key) <= 128 and "\n" not in key))
+    if not labels:
+        raise Denied("missing spheres")
+    spheres = set(labels)
+    messages = _messages(body["messages"], spheres)
+    _require(all(m["role"] in ("system", "user", "assistant") for m in messages))
+    _require(not any(m.get("tool_calls") for m in messages))
+    return messages, spheres
+
+
+def result(body):
+    _object(body, {"op", "job"})
+    _require(isinstance(body["op"], str))
+    _require(isinstance(body["job"], str) and ulid.PATTERN.fullmatch(body["job"]))
+
+
 def response(result, tools):
     _object(result, {"content", "tool_calls", "usage"})
     _require(isinstance(result["content"], str))

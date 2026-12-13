@@ -13,6 +13,11 @@ describe("AI routing policy", () => {
     expect(readPolicy({ ...policy, unknown: true })).toBeNull();
     expect(readPolicy({ routes: [{ ...route, chain: [null] }] })).toBeNull();
     expect(readPolicy({ providers: [{ ...provider, spheres: "family" }] })).toBeNull();
+    const jobs = { providers: [{ ...provider, daily_jobs: 10 }], routes: [] };
+    expect(readPolicy(jobs)).toEqual(jobs);
+    expect(readPolicy({ providers: [{ ...provider, daily_jobs: "10" }] })).toBeNull();
+    expect(readPolicy({ providers: [{ ...provider, extra: 1 }] })).toBeNull();
+    expect(readPolicy({ providers: [{ instance: "model-a", spheres: [] }] })).toBeNull();
   });
 
   it("preserves other provider settings, including missing spheres, and fallback order", () => {
@@ -38,6 +43,9 @@ describe("AI routing policy", () => {
       const providers = [{ ...provider, daily_requests }];
       const routes = [{ ...route, timeout_ms, max_tokens, chain: Array(length).fill(step) }];
       expect(policyError({ providers, routes }) === null).toBe(valid);
+    }
+    for (const [daily_jobs, valid] of [[0, true], [1000000, true], [-1, false], [1000001, false], [0.5, false]] as const) {
+      expect(policyError({ ...policy, providers: [{ ...provider, daily_jobs }] }) === null).toBe(valid);
     }
     expect(policyError({ ...policy, providers: [provider, provider] })).toBeTruthy();
     expect(policyError({ ...policy, routes: [route, route] })).toBeTruthy();

@@ -10,8 +10,8 @@ instances: one
 provides:
   rpc:
     - interface: llm.v1
-      methods: [complete]
-  events: [ai.usage.v1]
+      methods: [complete, submit, result]
+  events: [ai.usage.v1, ai.job-done.v1]
 uses:
   rpc:
     - interface: llm-provider.v1
@@ -49,6 +49,13 @@ config:
             type: integer
             minimum: 1
             maximum: 1000000
+          daily_jobs:
+            title: Фоновых попыток в сутки по UTC
+            description: Отдельный лимит для фоновых заданий. 0 — коннектор их не выполняет.
+            type: integer
+            minimum: 0
+            maximum: 1000000
+            default: 0
     routes:
       type: array
       title: Маршруты

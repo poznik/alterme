@@ -33,7 +33,7 @@ func aiRegistry(rows []store.Instance) (*AIRegistry, error) {
 			return nil, fmt.Errorf("манифест %s: %w", row.Name, err)
 		}
 		for _, a := range m.Uses.AI {
-			if !a.SyncLLM() {
+			if !a.SyncLLM() && !a.JobLLM() {
 				continue
 			}
 			if !slices.Contains(reg.Operations[a.Op], row.Module) {

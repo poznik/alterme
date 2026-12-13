@@ -1,4 +1,4 @@
-type Provider = { instance: string; spheres: string[]; daily_requests: number };
+type Provider = { instance: string; spheres: string[]; daily_requests: number; daily_jobs?: number };
 type Step = { provider: string; model: string };
 type Route = { op: string; timeout_ms: number; max_tokens: number; chain: Step[] };
 export type Policy = { providers: Provider[]; routes: Route[] };
@@ -7,7 +7,9 @@ export type Policy = { providers: Provider[]; routes: Route[] };
 export function readPolicy(config: Record<string, unknown>): Policy | null {
   const { providers = [], routes = [] } = config;
   if (Object.keys(config).some((key) => key !== "providers" && key !== "routes")) return null;
-  if (!Array.isArray(providers) || !providers.every((p) => p && Object.keys(p).length === 3 &&
+  if (!Array.isArray(providers) || !providers.every((p) => p &&
+    Object.keys(p).every((key) => ["instance", "spheres", "daily_requests", "daily_jobs"].includes(key)) &&
+    (p.daily_jobs === undefined || typeof p.daily_jobs === "number") &&
     typeof p.instance === "string" && typeof p.daily_requests === "number" &&
     Array.isArray(p.spheres) && p.spheres.every((s: unknown) => typeof s === "string"))) return null;
   if (!Array.isArray(routes) || !routes.every((r) => r && Object.keys(r).length === 4 &&
@@ -28,6 +30,7 @@ export function policyError({ providers, routes }: Policy): string | null {
   }
   for (const p of providers) {
     if (!inRange(p.daily_requests, 1, 1000000)) return "Укажите от 1 до 1 000 000 попыток в сутки.";
+    if (!inRange(p.daily_jobs ?? 0, 0, 1000000)) return "Укажите от 0 до 1 000 000 фоновых попыток в сутки.";
   }
   for (const r of routes) {
     if (!inRange(r.timeout_ms, 100, 120000)) return "Укажите общее время от 100 до 120 000 мс.";

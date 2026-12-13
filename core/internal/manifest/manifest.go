@@ -118,6 +118,22 @@ func (a AI) SyncLLM() bool {
 	return a.Kind == "llm" && (a.Mode == "" || a.Mode == "sync")
 }
 
+// JobLLM identifies background operations: llm.v1.submit, then llm.v1.result.
+func (a AI) JobLLM() bool {
+	return a.Kind == "llm" && a.Mode == "job"
+}
+
+// llmMethods are the router methods an operation is called through.
+func (a AI) llmMethods() []string {
+	switch {
+	case a.SyncLLM():
+		return []string{"complete"}
+	case a.JobLLM():
+		return []string{"result", "submit"}
+	}
+	return nil
+}
+
 // Data is the access to user data.
 type Data struct {
 	Access string `json:"access"`

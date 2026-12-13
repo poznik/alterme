@@ -157,9 +157,10 @@ func canCall(caller, provider *Manifest) bool {
 	if caller.callsAssistant() && provider.answersAssistant() {
 		return true
 	}
-	if provider.ID == "ai-router" && provider.providesMethod("llm.v1", "complete") {
+	if provider.ID == "ai-router" {
 		for _, op := range caller.Uses.AI {
-			if op.SyncLLM() {
+			methods := op.llmMethods()
+			if len(methods) > 0 && provider.providesMethod("llm.v1", methods[0]) {
 				return true
 			}
 		}
@@ -282,7 +283,7 @@ func Rights(self Instance, all []Instance) Permissions {
 		for _, method := range r.Methods {
 			base := rpcSubject(r.Interface, method)
 			if r.Interface == "llm.v1" {
-				if m.ID == "ai-router" && method == "complete" {
+				if m.ID == "ai-router" && (method == "complete" || method == "submit" || method == "result") {
 					sub[base+"._from.*.> llm.v1"] = true
 				}
 				continue
@@ -317,8 +318,8 @@ func Rights(self Instance, all []Instance) Permissions {
 		}
 	}
 	for _, op := range m.Uses.AI {
-		if op.SyncLLM() {
-			pub["rpc.llm.v1.complete._from."+s+"."+op.Op] = true
+		for _, method := range op.llmMethods() {
+			pub["rpc.llm.v1."+method+"._from."+s+"."+op.Op] = true
 		}
 	}
 	for _, r := range m.Uses.RPC {
@@ -526,6 +527,8 @@ func Consent(m *Manifest) []Line {
 	for _, a := range m.Uses.AI {
 		if a.SyncLLM() {
 			add("uses.ai", "Передаёт данные модели через маршрутизатор для операции %s", a.Op)
+		} else if a.JobLLM() {
+			add("uses.ai", "Передаёт данные модели фоновым заданием через маршрутизатор для операции %s", a.Op)
 		} else {
 			add("uses.ai", "Просит ИИ (%s): операция %s", a.Kind, a.Op)
 		}
