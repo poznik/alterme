@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
+from zoneinfo import ZoneInfo
 
 import nats
 from nats.aio.client import Client
@@ -189,6 +190,7 @@ class Module:
         self._config_lock = asyncio.Lock()
         self._health_every = health_every
         self.config: dict[str, Any] = {}
+        self._timezone = ZoneInfo("UTC")
         self.files = Files(self)
         self.log = logging.getLogger("alterme.module")
         self.passes = PassVerifier(
@@ -266,6 +268,32 @@ class Module:
     # -- state -------------------------------------------------------------------------
 
     @property
+    def timezone(self) -> ZoneInfo:
+        """The installation timezone for schedules, quiet hours and text (decision 119).
+
+        Times on the bus and in APIs stay in UTC; convert only at the edges.
+        """
+        return self._timezone
+
+    def _check_press(self, rpc: _Rpc, subject: str, pass_: Pass | None) -> None:
+        """A press pass reads nothing and is good only for one executor's button call."""
+        name, version = split_interface(rpc.interface)
+        button = rpc.interface == "button.v1" or (
+            rpc.interface == "tool.v1" and rpc.method == "plan.commit"
+        )
+        if pass_ is None or pass_.kind != "press":
+            if button:
+                raise Denied("button calls need a press pass")
+            return
+        if not button:
+            raise Denied("a press pass is good only for button calls")
+        if (
+            pass_.executor != self.instance.name
+            or subject != f"rpc.{name}.{version}.{rpc.method}.{self.instance.name}"
+        ):
+            raise Denied("press pass for another executor")
+
+    @property
     def instance(self) -> Instance:
         if self._instance is None:
             raise RuntimeError("the module is not started")
@@ -323,6 +351,7 @@ class Module:
         self._manifest = manifest or Manifest.load()
         self._manifest.check(set(self._rpc), set(self._events), has_canary=self._canary is not None)
         self.config = inst.read_config()
+        self._timezone = inst.read_timezone()
         self._stopping.clear()
         self._nc = await nats.connect(
             inst.nats_url,
@@ -483,6 +512,7 @@ class Module:
                     if pass_.confirmation_key is None:
                         raise Denied("this pass cannot be used for RPC")
                     proof.verify_request(pass_.confirmation_key, msg.subject, headers, msg.data)
+                self._check_press(rpc, msg.subject, pass_)
                 body = envelope.decode_body(msg.data)
                 if rpc.interface == "llm.v1":
                     op = body.get("op") if isinstance(body, dict) else None
@@ -876,6 +906,7 @@ class Module:
         async with self._config_lock:
             restart = True
             try:
+                self._timezone = self.instance.read_timezone()
                 new = self.instance.read_config()
                 if self._on_config is not None:
                     await self._on_config(new)

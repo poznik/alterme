@@ -969,3 +969,38 @@ export function errorMessage(e: unknown): string {
   if (e instanceof ApiError) return e.message;
   return "Ядро не отвечает. Проверьте, что оно запущено.";
 }
+
+export interface InstallationSettings {
+  timezone: string;
+  effective: string;
+  default: string;
+  restarted?: string[];
+  pending?: string[];
+}
+
+export function parseInstallation(v: unknown): InstallationSettings | null {
+  if (!isRecord(v)) return null;
+  const { timezone, effective } = v;
+  const def = v.default;
+  if (typeof timezone !== "string" || typeof effective !== "string" || typeof def !== "string") return null;
+  const out: InstallationSettings = { timezone, effective, default: def };
+  for (const key of ["restarted", "pending"] as const) {
+    const list = v[key];
+    if (list === undefined) continue;
+    if (!Array.isArray(list) || !list.every((x) => typeof x === "string")) return null;
+    out[key] = list;
+  }
+  return out;
+}
+
+export async function fetchInstallation(signal?: AbortSignal): Promise<InstallationSettings> {
+  const s = parseInstallation(await request("GET", "/api/installation", undefined, signal));
+  if (!s) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  return s;
+}
+
+export async function updateTimezone(timezone: string): Promise<InstallationSettings> {
+  const s = parseInstallation(await request("PUT", "/api/installation", { timezone }));
+  if (!s) throw new ApiError(0, "bad_answer", "Ядро ответило непонятно.");
+  return s;
+}

@@ -324,12 +324,18 @@ await app.files.save(ref, Path("/data/attachments") / ref.key)
 1. заголовок: `alg == "EdDSA"`, `typ == "alterme-pass"`, есть `kid`;
 2. ключ по `kid` из кеша, подпись;
 3. обязательные поля: `iss`, `aud`, `jti`, `iat`, `exp`, `kind`, `sub`, `bearer`, `read`,
-   `write`; `acts` — по умолчанию пусто; `place` есть у `member` и нет у `service`;
+   `write`; `acts` — по умолчанию пусто; `place` есть у `member` и `press` и нет у
+   `service`; у `press` есть `press.executor`, а `read` пуст;
 4. `iss == "alterme://gate"`, `aud == "alterme"`;
 5. `iat ≤ сейчас + 30 с`, `exp > сейчас − 30 с`, `exp − iat ≤ 300 с`;
 6. `bearer` совпадает с экземпляром из `ce-source` запроса.
 
 Не прошло — `Denied`; в журнал — причина и `jti`, но не сам пропуск.
+
+**Пропуск нажатия** (`kind: press`, решение 125) SDK принимает только на методах
+`button.v1` и `tool.v1.plan.commit`, только если `press.executor` — свой экземпляр
+и запрос пришёл на адрес с его именем. Эти методы без пропуска нажатия SDK
+отвергает, а другие методы отвергают пропуск нажатия.
 
 **Модуль** вызывает на проверенном пропуске:
 

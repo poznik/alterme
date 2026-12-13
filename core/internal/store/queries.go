@@ -472,3 +472,20 @@ func (s *Store) DeleteSnapshot(ctx context.Context, id string) error {
 	}
 	return nil
 }
+
+// Timezone returns the stored installation timezone; empty means the default.
+func (s *Store) Timezone(ctx context.Context) (string, error) {
+	var tz string
+	if err := s.db.QueryRowContext(ctx, "SELECT timezone FROM installation_settings WHERE id = 1").Scan(&tz); err != nil {
+		return "", fmt.Errorf("store: installation timezone: %w", err)
+	}
+	return tz, nil
+}
+
+// SetTimezone stores the installation timezone; empty restores the default.
+func (s *Store) SetTimezone(ctx context.Context, tz string) error {
+	if _, err := s.db.ExecContext(ctx, "UPDATE installation_settings SET timezone = ? WHERE id = 1", tz); err != nil {
+		return fmt.Errorf("store: set installation timezone: %w", err)
+	}
+	return nil
+}

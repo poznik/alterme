@@ -4,11 +4,14 @@ import {
   changeSnapshotPassword,
   deleteSnapshot,
   errorMessage,
+  fetchInstallation,
   fetchSnapshots,
   logoutAll,
   snapshotDownloadUrl,
   startSnapshot,
   updateSnapshotSettings,
+  updateTimezone,
+  type InstallationSettings,
   type SnapshotsStatus,
 } from "../api";
 import {
@@ -43,6 +46,7 @@ export function Settings({ onSignedOut }: { onSignedOut: () => void }) {
     <>
       <h1>Настройки</h1>
       <PasswordForm />
+      <TimezoneForm />
       <SnapshotPasswordForm onChanged={() => setSnapReload((n) => n + 1)} />
       <SnapshotsSection reloadKey={snapReload} />
       <Sessions onSignedOut={onSignedOut} />
@@ -91,6 +95,64 @@ function PasswordForm() {
       )}
       <button type="submit" className="primary" disabled={busy}>
         {busy ? "Меняю…" : "Сменить пароль"}
+      </button>
+    </form>
+  );
+}
+
+function TimezoneForm() {
+  const [current, setCurrent] = useState<InstallationSettings | null>(null);
+  const [value, setValue] = useState("");
+  const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    fetchInstallation(ctrl.signal)
+      .then((s) => {
+        setCurrent(s);
+        setValue(s.timezone);
+      })
+      .catch((err) => {
+        if (!ctrl.signal.aborted) setMessage({ kind: "error", text: errorMessage(err) });
+      });
+    return () => ctrl.abort();
+  }, []);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setMessage(null);
+    try {
+      const s = await updateTimezone(value.trim());
+      setCurrent(s);
+      setValue(s.timezone);
+      const restarted = s.restarted?.length ? ` Перезапущены: ${s.restarted.join(", ")}.` : "";
+      const pending = s.pending?.length ? ` Применится при следующем запуске: ${s.pending.join(", ")}.` : "";
+      setMessage({ kind: "ok", text: `Модули получили пояс ${s.effective}.${restarted}${pending}` });
+    } catch (err) {
+      setMessage({ kind: "error", text: errorMessage(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="card narrow" onSubmit={submit} noValidate>
+      <h2>Часовой пояс</h2>
+      <p className="note">
+        По нему модули отправляют утреннюю сводку, соблюдают тихие часы и показывают время. Нужно имя IANA,
+        например Europe/Berlin. Пустое поле — {current ? current.default : "пояс сервера"}.
+      </p>
+      <Field label="Пояс" value={value} onChange={setValue} autoComplete="off" maxLength={64} />
+      {current && <p className="note">Сейчас действует: {current.effective}</p>}
+      {message && (
+        <p className={message.kind} role={message.kind === "error" ? "alert" : "status"}>
+          {message.text}
+        </p>
+      )}
+      <button type="submit" className="primary" disabled={busy || !current}>
+        {busy ? "Сохраняю…" : "Сохранить пояс"}
       </button>
     </form>
   );

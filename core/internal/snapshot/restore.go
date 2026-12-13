@@ -196,6 +196,11 @@ func Restore(ctx context.Context, cfg RestoreConfig) error {
 	if err != nil {
 		return err
 	}
+	// Decision 119: the timezone lives in core.db and travels with the snapshot.
+	timezone, err := st.Timezone(ctx)
+	if err != nil {
+		return err
+	}
 	var allInsts []manifest.Instance
 	for _, r := range rows {
 		if r.Phase != store.PhaseReady {
@@ -241,7 +246,7 @@ func Restore(ctx context.Context, cfg RestoreConfig) error {
 		}
 		if err := instances.WriteFiles(
 			filepath.Join(cfg.RunDir, "instances"), r.Name, natsComp.URL(),
-			u.Seed, r.Config, secrets, pgComp.Host(), dbName, r.DBPassword, r.ProxyKey,
+			u.Seed, r.Config, secrets, pgComp.Host(), dbName, r.DBPassword, r.ProxyKey, timezone,
 		); err != nil {
 			return fmt.Errorf("файлы %s: %w", r.Name, err)
 		}

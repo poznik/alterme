@@ -53,6 +53,8 @@ class Pass:
     iat: int
     exp: int
     confirmation_key: Ed25519PublicKey | None = None
+    executor: str | None = None
+    """Only for ``kind: press``: the instance the button press is addressed to."""
 
     def can_read(self, spheres: Iterable[str]) -> bool:
         """A record is visible only when it has spheres and all of them are in ``read``."""
@@ -233,10 +235,20 @@ class PassVerifier:
 
         kind = claims["kind"]
         place = claims.get("place")
-        if kind not in ("member", "service", "canary"):
+        if kind not in ("member", "service", "canary", "press"):
             raise Denied("pass kind is unknown")
-        if kind == "member" and not isinstance(place, str):
-            raise Denied("member pass without place")
+        if kind in ("member", "press") and not isinstance(place, str):
+            raise Denied(f"{kind} pass without place")
+        executor = None
+        if kind == "press":
+            press = claims.get("press")
+            executor = press.get("executor") if isinstance(press, dict) else None
+            if not isinstance(executor, str) or not executor:
+                raise Denied("press pass without executor")
+            if spheres("read"):
+                raise Denied("press pass with read")
+        elif "press" in claims:
+            raise Denied(f"{kind} pass names an executor")
         if kind in ("service", "canary") and place is not None:
             raise Denied(f"{kind} pass with place")
         for name in ("jti", "sub", "bearer"):
@@ -246,7 +258,7 @@ class PassVerifier:
             if not isinstance(claims[name], int) or isinstance(claims[name], bool):
                 raise Denied(f"pass field {name} is not a number")
         confirmation_key = None
-        if kind in ("member", "service"):
+        if kind in ("member", "service", "press"):
             confirmation = claims.get("cnf")
             jwk = confirmation.get("jwk") if isinstance(confirmation, dict) else None
             if not isinstance(jwk, dict):
@@ -270,6 +282,7 @@ class PassVerifier:
             iat=claims["iat"],
             exp=claims["exp"],
             confirmation_key=confirmation_key,
+            executor=executor,
         )
 
 

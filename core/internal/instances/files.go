@@ -35,6 +35,7 @@ func WriteFiles(
 	secrets map[string][]byte,
 	pgHost, dbName string, dbPass []byte,
 	proxyKey []byte,
+	timezone string,
 ) error {
 	if root == "" {
 		return nil
@@ -70,6 +71,9 @@ func WriteFiles(
 		return err
 	}
 	if err := WriteSecretsFiles(root, name, secrets); err != nil {
+		return err
+	}
+	if err := WriteInstallationFile(root, name, timezone); err != nil {
 		return err
 	}
 	if len(proxyKey) > 0 {

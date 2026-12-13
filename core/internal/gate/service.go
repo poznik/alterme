@@ -18,6 +18,8 @@ import (
 const (
 	// PassTTL is the maximum lifetime of member and service passes.
 	PassTTL = 5 * time.Minute
+	// PressTTL is the lifetime of button press passes (decision 125).
+	PressTTL = 60 * time.Second
 	// CanaryTTL is the lifetime of live canary passes.
 	CanaryTTL = 60 * time.Second
 	// RetireGrace is how long a retiring key stays in JWKS on planned rotation.
@@ -165,7 +167,61 @@ func (s *Service) IssuePass(ctx context.Context, source, placeID, memberID strin
 	return s.signAndAudit(ctx, PassClaims{
 		Kind: "member", Bearer: source, Sub: memberID, Place: &placeID, CNF: cnf,
 		Read: read, Write: write, Acts: acts,
-	})
+	}, PassTTL)
+}
+
+// IssuePressPass evaluates pass.press rules: the place's channel asks for a pass
+// for a member who pressed a button addressed to executor. The pass reads nothing.
+func (s *Service) IssuePressPass(ctx context.Context, source, placeID, memberID, executor, act string) (IssueResult, error) {
+	deny := func(reason string) (IssueResult, error) {
+		s.logDenied(ctx, "press", source, memberID, placeID, reason)
+		return IssueResult{}, ErrDenied
+	}
+
+	inst, err := s.store.Instance(ctx, source)
+	if err != nil {
+		return deny("неизвестный экземпляр-источник")
+	}
+	if !inst.IsChannel {
+		return deny("экземпляр не является каналом")
+	}
+	cnf, err := passConfirmation(inst.NKey)
+	if err != nil {
+		return deny("нет публичного ключа экземпляра")
+	}
+	place, err := s.store.Place(ctx, placeID)
+	if err != nil {
+		return deny("место не найдено")
+	}
+	if place.Channel != source {
+		return deny("место привязано к другому каналу")
+	}
+	if !slices.Contains(place.Members, memberID) {
+		return deny("участник не состоит в месте")
+	}
+	if executor == source {
+		return deny("исполнитель совпадает с каналом")
+	}
+	if _, err := s.store.Instance(ctx, executor); err != nil {
+		return deny("исполнитель не установлен")
+	}
+	author, err := s.store.Member(ctx, memberID)
+	if err != nil {
+		return deny("участник не найден")
+	}
+	acts := []string{}
+	if act != "" {
+		if !slices.Contains(author.Acts, act) {
+			return deny("у участника нет действия")
+		}
+		acts = []string{act}
+	}
+
+	return s.signAndAudit(ctx, PassClaims{
+		Kind: "press", Bearer: source, Sub: memberID, Place: &placeID, CNF: cnf,
+		Read: []string{}, Write: intersect(place.Write, author.Write), Acts: acts,
+		Press: &PassPress{Executor: executor},
+	}, PressTTL)
 }
 
 // IssueServicePass evaluates pass.service rules and signs a service pass JWT.
@@ -199,7 +255,7 @@ func (s *Service) IssueServicePass(ctx context.Context, source string) (IssueRes
 	return s.signAndAudit(ctx, PassClaims{
 		Kind: "service", Bearer: source, Sub: source, CNF: cnf,
 		Read: read, Write: write, Acts: []string{},
-	})
+	}, PassTTL)
 }
 
 // IssueCanaryPass issues a canary pass for a single sphere.
@@ -237,6 +293,57 @@ func (s *Service) PlacesList(ctx context.Context, source string) ([]PlaceView, e
 	return s.store.PlacesForInstance(ctx, source)
 }
 
+// RouteMember is a member entry in rpc.gate.v1.routes.list.
+type RouteMember struct {
+	ID    string   `json:"id"`
+	Read  []string `json:"read"`
+	Write []string `json:"write"`
+}
+
+// RouteView is a place entry in rpc.gate.v1.routes.list: no titles, addresses or accounts.
+type RouteView struct {
+	ID      string        `json:"id"`
+	Channel string        `json:"channel"`
+	Read    []string      `json:"read"`
+	Write   []string      `json:"write"`
+	Members []RouteMember `json:"members"`
+}
+
+// RoutesList returns every place with the spheres delivery needs to choose a route.
+func (s *Service) RoutesList(ctx context.Context, source string) ([]RouteView, error) {
+	inst, err := s.store.Instance(ctx, source)
+	if err != nil || !inst.IsDelivery {
+		return nil, ErrDenied
+	}
+	places, err := s.store.Places(ctx)
+	if err != nil {
+		return nil, err
+	}
+	members, err := s.store.Members(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]Member, len(members))
+	for _, m := range members {
+		byID[m.ID] = m
+	}
+	out := make([]RouteView, 0, len(places))
+	for _, p := range places {
+		mv := make([]RouteMember, 0, len(p.Members))
+		for _, id := range p.Members {
+			m, ok := byID[id]
+			if !ok {
+				continue
+			}
+			mv = append(mv, RouteMember{ID: m.ID, Read: normalizeList(m.Read), Write: normalizeList(m.Write)})
+		}
+		out = append(out, RouteView{
+			ID: p.ID, Channel: p.Channel, Read: normalizeList(p.Read), Write: normalizeList(p.Write), Members: mv,
+		})
+	}
+	return out, nil
+}
+
 // Status returns key info, 24h counts and the latest canary summary.
 func (s *Service) Status(ctx context.Context) (StatusSummary, error) {
 	var kid string
@@ -258,8 +365,8 @@ func (s *Service) Status(ctx context.Context) (StatusSummary, error) {
 	}, nil
 }
 
-func (s *Service) signAndAudit(ctx context.Context, claims PassClaims) (IssueResult, error) {
-	res, jti, err := s.signPass(ctx, claims, PassTTL)
+func (s *Service) signAndAudit(ctx context.Context, claims PassClaims, ttl time.Duration) (IssueResult, error) {
+	res, jti, err := s.signPass(ctx, claims, ttl)
 	if err != nil {
 		return IssueResult{}, err
 	}

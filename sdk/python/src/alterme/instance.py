@@ -7,6 +7,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
@@ -48,6 +49,23 @@ class Instance:
         if not isinstance(data, dict):
             raise ValueError("config.json is not an object")
         return data
+
+    def read_timezone(self) -> ZoneInfo:
+        """The installation timezone from installation.json (decision 119).
+
+        A core without the file predates the setting: its modules work in UTC.
+        """
+        path = self.run / "installation.json"
+        if not path.exists():
+            return ZoneInfo("UTC")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        name = data.get("timezone") if isinstance(data, dict) else None
+        if not isinstance(name, str) or not name or name.startswith(("+", "-")):
+            raise ValueError("installation.json: bad timezone")
+        try:
+            return ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError("installation.json: unknown timezone") from exc
 
     def secret(self, key: str) -> str:
         """A secret by its manifest key; secrets are files, never environment variables."""

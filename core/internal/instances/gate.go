@@ -168,6 +168,7 @@ func (m *Manager) snapshotInstances(ctx context.Context) ([]gate.InstanceInfo, e
 			DataAccess: access,
 			DataOwner:  man.Data.Owner,
 			IsChannel:  man.IsChannel(),
+			IsDelivery: man.IsDelivery(),
 			Acts:       acts,
 			Running:    running,
 			NKey:       publicKeys[natsconf.ModuleUser(r.Name)],
