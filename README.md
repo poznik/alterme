@@ -39,6 +39,7 @@
 | `modules/demo/` | пробный блокнот, три версии | после `tools/test-nats.sh up` выполнить `sh tools/test-demo.sh` |
 | `modules/raw/` | [сырьё](docs/contracts/raw.md), правила источников, поиск и вложения | после `tools/test-nats.sh up` выполнить `sh tools/test-module.sh raw` |
 | `modules/knowledge/` | [знания](docs/contracts/knowledge.md): темы, люди, задачи, правки людей, кнопка «Сделано» | после `tools/test-nats.sh up` выполнить `sh tools/test-module.sh knowledge` |
+| `modules/knowledge-builder/` | [построитель знаний](docs/contracts/knowledge.md#построитель-знаний): задачи и сроки из писем по журналу сырья | после `tools/test-nats.sh up` выполнить `sh tools/test-module.sh knowledge-builder` |
 | `modules/collector-imap/` | [почта](docs/contracts/imap.md), два тестовых ящика GreenMail | после `tools/test-nats.sh up` выполнить `sh tools/test-module.sh collector-imap` |
 | `modules/ai-router/` | [маршруты ИИ](docs/contracts/llm.md), сферы и лимиты | после `tools/test-nats.sh up` выполнить `sh tools/test-module.sh ai-router` |
 | `modules/llm-deepseek/` | коннектор DeepSeek с имитацией HTTP | после `tools/test-nats.sh up` выполнить `sh tools/test-module.sh llm-deepseek` |

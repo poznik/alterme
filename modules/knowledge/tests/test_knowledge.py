@@ -152,6 +152,25 @@ async def test_relabeled_source_closes_the_item_at_once(bus, api):
         await api("items.get", {"ids": [item_id]}, read=("family", "work"))
 
 
+async def test_default_placed_item_follows_its_sources_to_another_sphere(bus, api):
+    _, _, raw = bus
+    item_id, source = await produce(api, raw)
+    raw.relabel(source, "work")
+    reply = await api(
+        "items.upsert",
+        {"key": "task-1", "sources": [raw.ref(source)]},
+        kind="service",
+        read=("family", "work"),
+    )
+    assert reply["changed"] == ["node", "sources", "spheres"]
+    got = (await api("items.get", {"ids": [item_id]}, read=("work",)))["items"][0]
+    assert got["spheres"] == ["work"]
+    node = (await api("nodes.get", {"ids": [got["node"]]}, read=("work",)))["nodes"][0]
+    assert (node["kind"], node["sphere"]) == ("other", "work")
+    with pytest.raises(Denied):
+        await api("items.get", {"ids": [item_id]})
+
+
 async def test_raw_refusal_refuses_the_release(bus, api):
     _, _, raw = bus
     item_id, _ = await produce(api, raw)

@@ -1,0 +1,46 @@
+manifest: 1
+id: knowledge-builder
+version: 1.0.0
+name: Построитель знаний
+summary: Извлекает из писем задачи, сроки и встречи и записывает их в знания.
+kind: processing
+license: Apache-2.0
+image: 127.0.0.1:5000/alterme-knowledge-builder
+instances: one
+uses:
+  rpc:
+    - interface: raw.v1
+      methods: [records.since, records.open, records.thread, records.get]
+    - interface: knowledge.v1
+      methods: [items.get, items.upsert]
+  events: [raw.stored.v1, raw.relabeled.v1, ai.job-done.v1]
+  ai:
+    - op: knowledge.extract
+      kind: llm
+      tier: standard
+      needs: [json]
+      mode: sync
+    - op: knowledge.import
+      kind: llm
+      tier: standard
+      needs: [json]
+      mode: job
+data: {access: service}
+storage: {volume: true}
+backup: [volume]
+config:
+  type: object
+  additionalProperties: false
+  properties:
+    context_chars:
+      title: Предел контекста модели в символах
+      type: integer
+      minimum: 2000
+      maximum: 100000
+      default: 12000
+    live_hours:
+      title: Письма моложе стольких часов обрабатываются сразу, старше — фоновым заданием
+      type: integer
+      minimum: 1
+      maximum: 720
+      default: 24

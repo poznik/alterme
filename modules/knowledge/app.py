@@ -315,10 +315,22 @@ def create_app(*, dsn: str | None = None) -> Module:
                 spheres |= set(old["spheres"])
             node_id = values.get("node") or (old["node"] if old else None)
             if node_id:
-                node = await one(conn, "SELECT sphere FROM nodes WHERE id = %s", (node_id,))
+                node = await one(conn, "SELECT sphere, kind FROM nodes WHERE id = %s", (node_id,))
                 if node is None:
                     raise Denied("unknown node")
-                spheres.add(node["sphere"])
+                if (
+                    old is not None
+                    and "node" not in values
+                    and "sources" in body
+                    and spheres
+                    and node["kind"] == "other"
+                    and node["sphere"] not in spheres
+                    and "node" not in old["human_fields"]
+                ):
+                    # Placed in "Other" by default and its sources moved: follow them.
+                    node_id = None
+                else:
+                    spheres.add(node["sphere"])
             if not spheres:
                 raise BadRequest("an item needs sources, spheres or a node")
             require_write(req.pass_, spheres | set(old["spheres"] if old else ()))
