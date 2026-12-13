@@ -1,0 +1,41 @@
+manifest: 1
+id: collector-caldav
+version: 1.0.0
+name: Календарь CalDAV
+summary: Получает события календарей одной учётной записи только из разрешённых календарей.
+kind: collector
+license: Apache-2.0
+image: 127.0.0.1:5000/alterme-collector-caldav
+instances: many
+provides:
+  events: [raw.record.v1]
+uses:
+  rpc:
+    - interface: raw.v1
+      methods: [sources.check, receipts.get]
+data: {access: none}
+storage: {volume: true}
+backup: [volume]
+network:
+  internet: ["*"]
+config:
+  type: object
+  additionalProperties: false
+  required: [url]
+  properties:
+    url:
+      type: string
+      title: Адрес набора календарей (calendar home)
+      description: Например, https://dav.example.com/alice/
+      minLength: 9
+      maxLength: 2000
+      pattern: '^https?://[^\s]+$'
+    poll_seconds:
+      type: integer
+      title: Интервал опроса в секундах
+      default: 300
+      minimum: 30
+      maximum: 3600
+secrets:
+  - {key: login, title: Логин календаря}
+  - {key: password, title: Пароль приложения}

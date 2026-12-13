@@ -22,7 +22,7 @@ ref указывай, когда письмо уточняет, переноси
 decision, question, news, note. Нечего извлечь — {"items": []}."""
 
 
-def _clip(text, limit):
+def clip(text, limit):
     text = text.strip()
     return text if len(text) <= limit else text[: max(0, limit - 1)] + "…"
 
@@ -34,7 +34,7 @@ def _letter(row, limit):
         "at": row["at"],
         "from": author.get("name") or author.get("address") or "",
         "subject": body.get("subject") or "",
-        "text": _clip(body.get("text") or "", limit),
+        "text": clip(body.get("text") or "", limit),
     }
 
 
@@ -115,8 +115,8 @@ def parse(content, refs, zone):
             {
                 "ref": ref,
                 "kind": kind,
-                "text": _clip(text, 2000),
-                "details": _clip(details, 20000),
+                "text": clip(text, 2000),
+                "details": clip(details, 20000),
                 "due": _due(item.get("due"), zone),
                 "status": status,
             }

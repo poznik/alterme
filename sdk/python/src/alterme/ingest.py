@@ -60,6 +60,7 @@ class Message:
     body: dict[str, Any]
     attachments: tuple[FileRef, ...] = ()
     deleted: bool = False
+    kind: str = "message"
 
 
 async def publish_message(
@@ -81,7 +82,7 @@ async def publish_message(
         "revision": rule.revision,
         "external_id": external_id,
         "external_version": external_version,
-        "kind": "message",
+        "kind": message.kind,
         "at": message.at,
         "body": message.body,
         "attachments": [ref.to_json() for ref in message.attachments],

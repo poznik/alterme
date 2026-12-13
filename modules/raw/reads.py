@@ -30,7 +30,7 @@ RECORDS = SOURCES + SQL("""
     , visible AS NOT MATERIALIZED (
         SELECT r.seq, r.id, r.version, r.source_id AS source, r.external_id,
                r.external_version, r.at, r.body, r.attachments, r.deleted, r.search_vector,
-               s.sphere, s.revision, 'message'::text AS kind
+               s.sphere, s.revision, r.kind
         FROM records r JOIN allowed s ON s.id = r.source_id
     ), latest AS NOT MATERIALIZED (
         SELECT * FROM visible v WHERE NOT v.deleted AND NOT EXISTS (
