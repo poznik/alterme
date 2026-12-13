@@ -198,7 +198,7 @@
           "instances": {"const": "one"},
           "provides": {"properties": {"rpc": {"items": {
             "if": {"properties": {"interface": {"const": "llm.v1"}}},
-            "then": {"properties": {"methods": {"const": ["complete"]}}}
+            "then": {"properties": {"methods": {"items": {"enum": ["complete", "submit", "result"]}, "contains": {"const": "complete"}}}}
           }}}}
         }
       },

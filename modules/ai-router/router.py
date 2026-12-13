@@ -1,6 +1,12 @@
-"""Route synchronous language model requests under the current operator policy."""
+"""Route language model requests under the current operator policy.
+
+complete answers at once. submit queues a background job; the worker runs it under
+the provider's separate daily_jobs limit, and the caller fetches the answer with
+result after the content-free ai.job-done.v1 event.
+"""
 
 import asyncio
+import contextlib
 import logging
 import sqlite3
 from pathlib import Path
@@ -21,6 +27,9 @@ _REASONS = (
     "bad_output",
 )
 log = logging.getLogger(__name__)
+JOB_TRIES = 5
+JOB_RETRY_S = 60
+QUOTA_WAIT_S = 60
 
 
 def _elapsed(start):
@@ -61,7 +70,9 @@ class Router:
         self.ready = asyncio.Event()
         self.closing = False
         self.delivery_failed = False
+        self.jobs_ready = asyncio.Event()
         self.publisher = asyncio.create_task(self.publish_usage())
+        self.worker = asyncio.create_task(self.run_jobs())
 
     def configure(self, config):
         # A broken replacement must not leave the previous permissions active.
@@ -72,15 +83,23 @@ class Router:
         while True:
             try:
                 item = self.ledger.next_event()
-                if item is None:
+                done = self.ledger.next_job_event()
+                if item is None and done is None:
                     if self.closing:
                         return
                     self.ready.clear()
                     await self.ready.wait()
                     continue
-                event_id, event = item
-                await self.app.publish("ai.usage.v1", event, event_id=event_id)
-                self.ledger.acknowledge(event_id)
+                if item is not None:
+                    event_id, event = item
+                    await self.app.publish("ai.usage.v1", event, event_id=event_id)
+                    self.ledger.acknowledge(event_id)
+                if done is not None:
+                    event_id, event, spheres = done
+                    await self.app.publish(
+                        "ai.job-done.v1", event, event_id=event_id, spheres=spheres
+                    )
+                    self.ledger.acknowledge_job_event(event_id)
                 self.delivery_failed = False
             except Exception:
                 if not self.delivery_failed:
@@ -95,8 +114,9 @@ class Router:
         self.ready.set()
         if not self.publisher.done() and not self.delivery_failed:
             await asyncio.wait([self.publisher], timeout=0.5)
+        self.worker.cancel()
         self.publisher.cancel()
-        await asyncio.gather(self.publisher, return_exceptions=True)
+        await asyncio.gather(self.publisher, self.worker, return_exceptions=True)
         self.ledger.close()
 
     async def complete(self, req: Request):
@@ -139,7 +159,7 @@ class Router:
             sent = monotonic()
             if sent >= deadline:
                 if event_id:
-                    self.ledger.release(event_id)
+                    self.ledger.release(event_id, provider)
                 failure = "timeout"
                 break
             if not event_id:
@@ -182,6 +202,119 @@ class Router:
             raise Denied("no provider permits all spheres")
         raise Unavailable(code=failure, retry_after=1)
 
+    # -- background jobs -------------------------------------------------------------
+
+    def job_targets(self, op, spheres):
+        """Chain entries whose provider takes jobs and is allowed all spheres now."""
+        route = self.routes.get(op)
+        if route is None:
+            return None, []
+        return route, [
+            target
+            for target in route["chain"]
+            if self.providers[target["provider"]].get("daily_jobs", 0) > 0
+            and spheres.issubset(self.providers[target["provider"]]["spheres"])
+        ]
+
+    def submit(self, req: Request):
+        messages, spheres = validation.job(req.body, req.envelope.spheres)
+        op = req.body["op"]
+        route, allowed = self.job_targets(op, spheres)
+        if route is None:
+            raise Denied("unknown operation")
+        if not allowed:
+            # The same sphere policy as for a conversation, checked again before each attempt.
+            raise Denied("no provider permits all spheres")
+        job = self.ledger.submit(req.source, op, req.body.get("key"), spheres, messages)
+        self.jobs_ready.set()
+        return {"job": job}
+
+    def result(self, req: Request):
+        validation.result(req.body)
+        return self.ledger.job(req.body["job"], req.source, req.body["op"])
+
+    async def run_jobs(self):
+        while not self.closing:
+            try:
+                job = self.ledger.take()
+                if job is None:
+                    self.jobs_ready.clear()
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(self.jobs_ready.wait(), timeout=QUOTA_WAIT_S)
+                    continue
+                await self.run_job(job)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("background job failed")
+                await asyncio.sleep(1)
+
+    async def run_job(self, job):
+        start = monotonic()
+        op, spheres = job["op"], job["spheres"]
+        route, allowed = self.job_targets(op, spheres)
+        if not allowed:
+            self.ledger.finish_job(job["id"], "failed", None, "policy")
+            self.ready.set()
+            return
+        deadline = start + route["timeout_ms"] / 1000
+        fallback, failure, attempted = [], None, False
+        for index, target in enumerate(allowed):
+            provider = target["provider"]
+            settings = self.providers.get(provider)
+            if settings is None or not spheres.issubset(settings["spheres"]):
+                fallback.append({"provider": provider, "reason": "policy"})
+                continue
+            if deadline <= monotonic():
+                failure = failure or "timeout"
+                break
+            event_id = self.ledger.reserve(
+                provider, settings.get("daily_jobs", 0), op, target["model"], f"{provider}#jobs"
+            )
+            if not event_id:
+                fallback.append({"provider": provider, "reason": "quota"})
+                continue
+            attempted = True
+            sent = monotonic()
+            remaining = (deadline - sent) / (len(allowed) - index)
+            body = {
+                "model": target["model"],
+                "messages": job["request"],
+                "tools": [],
+                "max_tokens": int(route["max_tokens"]),
+                "timeout_ms": max(1, int(remaining * 1000)),
+            }
+            outcome, usage = "timeout", {}
+            try:
+                result, outcome, usage = await _attempt(self.app, provider, body, remaining)
+            finally:
+                self.ledger.finish(event_id, outcome, _elapsed(sent), usage)
+                self.ready.set()
+            if result is None:
+                failure = outcome
+                fallback.append({"provider": provider, "reason": outcome})
+                continue
+            answer = {
+                "content": result["content"],
+                "provider": provider,
+                "model": target["model"],
+                "fallback": fallback,
+                "usage": {**result["usage"], "ms": _elapsed(start)},
+            }
+            self.ledger.finish_job(job["id"], "done", answer)
+            self.ready.set()
+            return
+        if not attempted:
+            # Background limit spent: wait in the queue instead of spending anything else.
+            self.ledger.requeue(job["id"], QUOTA_WAIT_S, job["tries"])
+            return
+        tries = job["tries"] + 1
+        if tries >= JOB_TRIES:
+            self.ledger.finish_job(job["id"], "failed", None, failure or "provider_error")
+            self.ready.set()
+        else:
+            self.ledger.requeue(job["id"], JOB_RETRY_S * tries, tries)
+
 
 def create_app(*, data_dir: Path = Path("/data")) -> Module:
     app = Module()
@@ -214,6 +347,24 @@ def create_app(*, data_dir: Path = Path("/data")) -> Module:
             return await router.complete(req)
         except sqlite3.Error:
             raise Unavailable(code="provider_error", retry_after=1) from None
+
+    @app.rpc("llm.v1", "submit")
+    async def submit(req):
+        try:
+            return router.submit(req)
+        except sqlite3.Error:
+            raise Unavailable(code="provider_error", retry_after=1) from None
+
+    @app.rpc("llm.v1", "result")
+    async def result(req):
+        try:
+            return router.result(req)
+        except sqlite3.Error:
+            raise Unavailable(code="provider_error", retry_after=1) from None
+
+    @app.check("jobs")
+    async def jobs():
+        return "degraded" if router.worker.done() else "ok"
 
     return app
 

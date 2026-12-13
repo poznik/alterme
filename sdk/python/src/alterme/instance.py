@@ -101,6 +101,7 @@ class Manifest:
     uses_events: frozenset[str] = frozenset()
     uses_rpc: dict[str, frozenset[str]] = field(default_factory=dict)
     llm_operations: frozenset[str] = frozenset()
+    llm_jobs: frozenset[str] = frozenset()
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Manifest:
@@ -126,6 +127,11 @@ class Manifest:
                 item["op"]
                 for item in uses.get("ai") or []
                 if item["kind"] == "llm" and item.get("mode", "sync") == "sync"
+            ),
+            llm_jobs=frozenset(
+                item["op"]
+                for item in uses.get("ai") or []
+                if item["kind"] == "llm" and item.get("mode") == "job"
             ),
         )
 

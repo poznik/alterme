@@ -208,3 +208,57 @@ async def test_usage_ack_lost_then_replayed_once_on_jetstream(tmp_path, stream, 
         assert info.state.messages == 1
         msg = await nc.jetstream().get_msg("AI_USAGE_V1", seq=1)
         assert msg.headers["Nats-Msg-Id"] == event_id
+
+
+async def test_background_job_over_the_bus(tmp_path, stream):
+    server, nc, _ = stream
+    await Bus(nc).events("ai.job-done.v1")
+    done = await nc.subscribe("evt.ai.job-done.v1.router")
+    config = policy()
+    config["providers"][0]["daily_jobs"] = 1
+    config["routes"].append({**config["routes"][0], "op": "assistant.summary"})
+    caller = {
+        "id": "assistant",
+        "uses": {"ai": [{"op": "assistant.summary", "kind": "llm", "mode": "job"}]},
+    }
+    job_body = {
+        "op": "assistant.summary",
+        "messages": [{"role": "user", "content": "synthetic-thread"}],
+        "key": "thread-1",
+    }
+    seen = []
+    async with (
+        run_module(
+            llm_fake.create_app(seen), instance="model-a", manifest=llm_fake.MANIFEST, server=server
+        ),
+        run_module(
+            create_app(data_dir=tmp_path),
+            instance="router",
+            manifest=MANIFEST,
+            server=server,
+            config=config,
+        ),
+        run_module(Module(), instance="digest", manifest=caller, server=server) as client,
+    ):
+        # A job-only caller has no synchronous access, and the policy still applies.
+        with pytest.raises(PermissionError):
+            await client.call("llm.v1", "complete", QUESTION, spheres=["family"])
+        with pytest.raises(Denied):
+            await client.call("llm.v1", "submit", job_body, spheres=["work"])
+        reply = await client.call("llm.v1", "submit", job_body, spheres=["family"])
+        assert await client.call("llm.v1", "submit", job_body, spheres=["family"]) == reply
+        event = await done.next_msg(timeout=5)
+        assert b"synthetic-" not in event.data
+        assert json.loads(event.data) == {
+            "job": reply["job"],
+            "op": "assistant.summary",
+            "status": "done",
+        }
+        assert event.headers["ce-alterspheres"] == "family"
+        answer = await client.call(
+            "llm.v1", "result", {"op": "assistant.summary", "job": reply["job"]}
+        )
+        assert answer["status"] == "done"
+        assert answer["result"]["content"] == "Example"
+        assert seen[0]["tools"] == []
+        assert len(seen) == 1

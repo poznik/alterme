@@ -80,7 +80,7 @@ def test_manifest(tmp_path):
     manifest = Manifest.from_dict(data)
     app = create_app(data_dir=tmp_path)
     manifest.check(set(app._rpc), set(), has_canary=False)
-    assert manifest.provides_events == {"ai.usage.v1"}
+    assert manifest.provides_events == {"ai.usage.v1", "ai.job-done.v1"}
     assert manifest.uses_rpc == {"llm-provider.v1": {"complete"}}
 
 

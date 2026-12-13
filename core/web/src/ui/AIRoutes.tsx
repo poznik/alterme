@@ -62,6 +62,8 @@ export function AIRoutes({ policy, registry, disabled, onChange }: Props) {
                   </div>
                   <Limit label="Попыток в сутки" value={provider.daily_requests} max={1000000}
                     change={(daily_requests) => update({ daily_requests })} />
+                  <Limit label="Фоновых попыток в сутки" value={provider.daily_jobs ?? 0} min={0} max={1000000}
+                    change={(daily_jobs) => update({ daily_jobs })} />
                 </div>
                 {!used && (
                   <button type="button" onClick={() =>

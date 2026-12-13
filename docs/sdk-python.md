@@ -187,6 +187,22 @@ answer = await app.call(
 )
 ```
 
+Операция с `mode: job` вызывает `submit` и `result`, а `complete` ей
+недоступен; синхронной операции, наоборот, недоступны `submit` и `result`.
+Эти вызовы отвечают сразу и ждут обычные 10 секунд. Ответ забирайте после
+события `ai.job-done.v1` — объявите его в `uses.events`
+([контракт](contracts/llm.md#фоновые-задания)).
+
+```python
+job = await app.call(
+    "llm.v1", "submit",
+    {"op": "assistant.summary", "messages": history, "key": thread_id},
+    spheres=["family"],
+)
+# … после ai.job-done.v1 с этим job:
+reply = await app.call("llm.v1", "result", {"op": "assistant.summary", "job": job["job"]})
+```
+
 ## События
 
 **Публикация** `app.publish(type, body, spheres=…)` — в
