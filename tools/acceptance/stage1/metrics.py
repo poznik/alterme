@@ -95,8 +95,14 @@ def sample(label, previous):
             events = counters(root / "memory.events")
             usage = counters(root / "cpu.stat")["usage_usec"]
         except (FileNotFoundError, ProcessLookupError, ValueError):
+            # Docker may still report the pid of a process that has just been killed.
             state = inspect(path)
-            if state and state["State"]["Pid"] == pid:
+            if (
+                state
+                and state["State"]["Pid"] == pid
+                and state["State"].get("Running")
+                and Path(f"/proc/{pid}").exists()
+            ):
                 raise
             continue
         active += 1
