@@ -121,6 +121,9 @@ jobs:
       - name: knowledge (Postgres, NATS, raw revisions and pass canaries)
         working-directory: .
         run: sh tools/test-module.sh knowledge
+      - name: knowledge builder (raw, knowledge, router and llm-fake on NATS and Postgres)
+        working-directory: .
+        run: sh tools/test-module.sh knowledge-builder
       - name: IMAP (two GreenMail accounts, Postgres and JetStream)
         working-directory: .
         run: sh tools/test-module.sh collector-imap

@@ -41,3 +41,47 @@ func TestKnowledgeManifestRights(t *testing.T) {
 		t.Error("raw does not answer sources.revisions")
 	}
 }
+
+// The knowledge builder reads the raw journal and writes knowledge with its service
+// pass, and calls the model through the router for live letters and history jobs.
+func TestKnowledgeBuilderManifestRights(t *testing.T) {
+	load := func(name string) *Manifest {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join("..", "..", "..", "modules", name, "alterme.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := ParseYAML(b)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return m
+	}
+	builder := Instance{"builder", load("knowledge-builder")}
+	all := []Instance{
+		{"raw", load("raw")}, {"knowledge", load("knowledge")}, {"router", load("ai-router")}, builder,
+	}
+	got := Rights(builder, all)
+	for _, s := range []string{
+		"rpc.raw.v1.records.since",
+		"rpc.raw.v1.records.open",
+		"rpc.knowledge.v1.items.upsert",
+		"rpc.gate.v1.pass.service",
+		"rpc.llm.v1.complete._from.builder.knowledge.extract",
+		"rpc.llm.v1.submit._from.builder.knowledge.import",
+		"rpc.llm.v1.result._from.builder.knowledge.import",
+	} {
+		if !slices.Contains(got.Publish, s) {
+			t.Errorf("builder cannot publish %s: %v", s, got.Publish)
+		}
+	}
+	for _, s := range []string{
+		"rpc.llm.v1.submit._from.builder.knowledge.extract",
+		"rpc.llm.v1.complete._from.builder.knowledge.import",
+		"rpc.knowledge.v1.items.edit",
+	} {
+		if slices.Contains(got.Publish, s) {
+			t.Errorf("builder may publish %s", s)
+		}
+	}
+}

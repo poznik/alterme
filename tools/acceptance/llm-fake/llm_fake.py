@@ -4,6 +4,7 @@ import asyncio
 from pathlib import Path
 
 from alterme import Module, Unavailable
+from extract_reply import extract_reply
 from mail_reply import mail_reply
 
 MANIFEST = Path(__file__).with_name("alterme.yaml")
@@ -19,6 +20,8 @@ def create_app(seen=None):
         model = req.body["model"]
         if model == "mail-test":
             return mail_reply(req.body)
+        if model == "extract-test":
+            return extract_reply(req.body)
         if model == "offline":
             raise Unavailable(code="provider_error")
         if model == "slow":
